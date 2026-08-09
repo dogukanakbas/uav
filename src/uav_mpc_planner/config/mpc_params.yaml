@@ -1,0 +1,21 @@
+mpc_controller_node:
+  ros__parameters:
+    horizon: 20
+    dt: 0.05
+    max_velocity_xy: 15.0
+    max_velocity_z: 5.0
+    max_acceleration: 5.0
+    r_safe: 2.0
+    r_margin: 0.5
+    weight_q_x: 15.0
+    weight_q_y: 15.0
+    weight_q_z: 20.0
+    weight_rv: 1.0
+    weight_ru: 0.5
+
+vision_ekf_node:
+  ros__parameters:
+    camera_topic: "/camera/image_raw"
+    engine_path: "/path/to/yolov8n.engine"
+    known_object_width: 0.5
+    dt: 0.05

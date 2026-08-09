@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SMART GCS - Advanced Tactical Interface</title>
+    <link rel="stylesheet" href="style.css?v=3">
+    
+    <!-- Leaflet.js for Map -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- Font Awesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body>
+
+    <div class="header">
+        <div class="logo">
+            <i class="fa-solid fa-plane-lock"></i>
+            <h1>ANTIGRAVITY <span>SMART GCS</span></h1>
+        </div>
+        <div class="telemetry-bar">
+            <div class="stat-box">
+                <span>MODE</span>
+                <strong id="t-mode" class="warning">UNKNOWN</strong>
+            </div>
+            <div class="stat-box">
+                <span>MISSION</span>
+                <strong id="t-mission" class="highlight">TRACK</strong>
+            </div>
+            <div class="stat-box">
+                <span>ARMED</span>
+                <strong id="t-armed" class="danger">DISARMED</strong>
+            </div>
+            <div class="stat-box">
+                <span>ALTITUDE</span>
+                <strong id="t-alt">0.0 m</strong>
+            </div>
+        </div>
+    </div>
+
+    <div class="main-container">
+        <!-- Left Column: Video & Map -->
+        <div class="left-panel">
+            <div class="panel glass">
+                <div class="panel-header">
+                    <i class="fa-solid fa-camera-retro"></i>
+                    <h2>YOLO TACTICAL FEED</h2>
+                    <span class="live-badge">LIVE</span>
+                </div>
+                <div class="video-container">
+                    <img id="video-feed" alt="Waiting for Video Stream..." />
+                    <div class="hud-overlay">
+                        <div class="crosshair"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel glass map-panel">
+                <div class="panel-header">
+                    <i class="fa-solid fa-map-location-dot"></i>
+                    <h2>STRATEGIC MAP</h2>
+                </div>
+                <div id="map"></div>
+            </div>
+        </div>
+
+        <!-- Right Column: AI Chat Agent -->
+        <div class="right-panel">
+            <div class="panel glass chat-panel">
+                <div class="panel-header">
+                    <i class="fa-solid fa-robot"></i>
+                    <h2>AI MISSION COMMANDER</h2>
+                </div>
+                <div class="chat-box" id="chat-box">
+                    <div class="message system">
+                        <strong><i class="fa-solid fa-bolt"></i> SYSTEM:</strong> Bağlantı kuruldu. GCS Çevrimiçi. Lütfen görevi girin. ("kalkış yap", "kamikaze", "takip et" vs.)
+                    </div>
+                </div>
+                <div class="chat-input-area">
+                    <input type="text" id="chat-input" placeholder="Type tactical command here..." autocomplete="off" />
+                    <button id="chat-send"><i class="fa-solid fa-paper-plane"></i></button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js?v=2"></script>
+</body>
+</html>
