@@ -12,7 +12,7 @@ except ImportError:
     YOLO_AVAILABLE = False
 
 from std_msgs.msg import String
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CompressedImage, Image
 from cv_bridge import CvBridge
 
 class WebcamYoloNode(Node):
@@ -22,6 +22,18 @@ class WebcamYoloNode(Node):
         self.image_pub_ = self.create_publisher(CompressedImage, 'uav/camera/image_compressed', 10)
         self.mode_pub_ = self.create_publisher(String, 'uav/mission_mode', 10)
         self.mode_sub_ = self.create_subscription(String, 'uav/mission_mode', self.mode_callback, 10)
+        
+        # Extract drone ID from namespace (e.g. '/px4_1' -> 1)
+        ns = self.get_namespace()
+        try:
+            drone_id = int(ns.split('_')[-1])
+        except ValueError:
+            drone_id = 1
+            self.get_logger().warn(f"Could not parse drone ID from namespace {ns}, defaulting to 1")
+
+        # Subscribe to bridged camera image from Gazebo
+        self.image_sub_ = self.create_subscription(Image, 'camera_raw', self.image_callback, 10)
+
         self.cv_bridge = CvBridge()
         
         self.get_logger().info("Initializing Webcam YOLO Node...")
@@ -40,11 +52,7 @@ class WebcamYoloNode(Node):
         else:
             self.model = YOLO('yolov8n.pt')
             
-        self.cap = cv2.VideoCapture(0)
-        if not self.cap.isOpened():
-            self.get_logger().error("Cannot open webcam!")
-            
-        self.get_logger().info("Webcam YOLO Node Started. Look at the camera!")
+        self.get_logger().info("Webcam YOLO Node Started. Waiting for images...")
 
     def mode_callback(self, msg):
         new_mode = msg.data.upper()
@@ -53,15 +61,16 @@ class WebcamYoloNode(Node):
                 self.get_logger().info(f"MISSION MODE CHANGED TO: {new_mode}")
                 self.mission_mode = new_mode
 
-    def process_frame(self):
-        if self.model is None or not self.cap.isOpened():
+    def image_callback(self, msg):
+        if self.model is None:
             return
             
-        ret, frame = self.cap.read()
-        if not ret:
+        try:
+            frame = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception as e:
+            self.get_logger().error(f"Failed to convert image: {e}")
             return
             
-        frame = cv2.flip(frame, 1)
         results = self.model(frame, verbose=False)
         
         target_found = False
@@ -94,7 +103,6 @@ class WebcamYoloNode(Node):
             
             if self.mission_mode == "KAMIKAZE":
                 # Push the target far into the depth (simulating a strike/ramming maneuver)
-                # It ignores the ref_area and just demands a huge X coordinate.
                 target_x = 50.0 
             else:
                 # Tracking mode: Maintain 15% screen size distance
@@ -117,16 +125,16 @@ class WebcamYoloNode(Node):
                 self.mode_pub_.publish(attack_msg)
                 self.mission_mode = "KAMIKAZE"
             
-        # ALWAYS PUBLISH THE LAST KNOWN TARGET POSE (Otherwise MPC times out and PX4 crashes!)
-        msg = PoseStamped()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = "map"
+        # ALWAYS PUBLISH THE LAST KNOWN TARGET POSE
+        msg_pose = PoseStamped()
+        msg_pose.header.stamp = self.get_clock().now().to_msg()
+        msg_pose.header.frame_id = "map"
         
-        msg.pose.position.x = float(self.ema_x)
-        msg.pose.position.y = float(self.ema_y)
-        msg.pose.position.z = float(self.ema_z)
+        msg_pose.pose.position.x = float(self.ema_x)
+        msg_pose.pose.position.y = float(self.ema_y)
+        msg_pose.pose.position.z = float(self.ema_z)
         
-        self.publisher_.publish(msg)
+        self.publisher_.publish(msg_pose)
         
         if target_found:
             color = (0, 0, 255) if self.mission_mode == "KAMIKAZE" else (255, 0, 0)
@@ -140,24 +148,15 @@ class WebcamYoloNode(Node):
         except Exception as e:
             self.get_logger().error(f"Failed to publish image: {e}")
 
-        # cv2.imshow("Webcam YOLO Tracker", frame)
-        # cv2.waitKey(1)
-
 def main(args=None):
     rclpy.init(args=args)
     node = WebcamYoloNode()
     
     try:
-        # Run the loop in the main thread for macOS GUI compatibility
-        while rclpy.ok():
-            node.process_frame()
-            rclpy.spin_once(node, timeout_sec=0.01)
+        rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
-        if node.cap.isOpened():
-            node.cap.release()
-        cv2.destroyAllWindows()
         node.destroy_node()
         rclpy.shutdown()
 

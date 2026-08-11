@@ -2,28 +2,218 @@
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
+
+# PX4 Messages
+from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand, VehicleStatus, VehicleOdometry
+# Standard ROS Messages
+from geometry_msgs.msg import PoseStamped, Point
+import numpy as np
+import time
+import math
+
+from mpc_solver import MPCSolver
 
 class MpcPythonNode(Node):
     def __init__(self):
         super().__init__('mpc_python_node')
         
-        self.declare_parameter('model_path', 'models/dummy_model.onnx')
-        model_path = self.get_parameter('model_path').get_parameter_value().string_value
+        # QoS Profile for PX4
+        qos_profile = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1
+        )
+
+        # Publishers
+        self.offboard_control_mode_publisher = self.create_publisher(
+            OffboardControlMode, 'fmu/in/offboard_control_mode', qos_profile)
+        self.trajectory_setpoint_publisher = self.create_publisher(
+            TrajectorySetpoint, 'fmu/in/trajectory_setpoint', qos_profile)
+        self.vehicle_command_publisher = self.create_publisher(
+            VehicleCommand, 'fmu/in/vehicle_command', qos_profile)
+
+        # Subscribers
+        self.vehicle_status_subscriber = self.create_subscription(
+            VehicleStatus, 'fmu/out/vehicle_status', self.vehicle_status_callback, qos_profile)
+        self.vehicle_odometry_subscriber = self.create_subscription(
+            VehicleOdometry, 'fmu/out/vehicle_odometry', self.vehicle_odometry_callback, qos_profile)
         
-        self.publisher_ = self.create_publisher(PoseStamped, 'python_setpoint', 10)
-        timer_period = 0.1  # seconds
-        self.timer = self.create_timer(timer_period, self.timer_callback)
-        self.get_logger().info(f'MPC Python Node initialized. Model path: {model_path}')
+        # Subscribe to YOLO target detections
+        self.target_subscriber = self.create_subscription(
+            Point, 'yolo_target', self.target_callback, 10)
+
+        # Initialize MPC Solver
+        self.mpc = MPCSolver(dt=0.1, N=15)
+        
+        # State variables
+        self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
+        self.arming_state = VehicleStatus.ARMING_STATE_STANDBY
+        self.current_pos = np.zeros(3)
+        self.current_vel = np.zeros(3)
+        self.target_pos = np.array([10.0, 10.0, -5.0]) # Default mission target (z is down in NED)
+        self.obstacle_pos = np.array([5.0, 5.0, -5.0]) # Example obstacle
+        
+        self.mission_state = "INIT" # INIT -> TAKEOFF -> FLY -> RETURN -> LAND
+        self.start_time = time.time()
+        self.takeoff_alt = -5.0 # 5 meters up (NED)
+        
+        # Timer (10 Hz)
+        self.timer = self.create_timer(0.1, self.timer_callback)
+        self.get_logger().info("MPC PX4 Offboard Node Started (Independent Mission Mode).")
+        
+        # Extract drone ID from namespace (e.g. '/px4_1' -> 1)
+        ns = self.get_namespace()
+        try:
+            self.drone_id = int(ns.split('_')[-1])
+        except ValueError:
+            self.drone_id = 1
+            self.get_logger().warn(f"Could not parse drone ID from namespace {ns}, defaulting to 1")
+
+    def vehicle_status_callback(self, msg):
+        self.nav_state = msg.nav_state
+        self.arming_state = msg.arming_state
+
+    def vehicle_odometry_callback(self, msg):
+        self.px4_timestamp = msg.timestamp
+        # PX4 uses NED (North, East, Down) coordinate system
+        self.current_pos[0] = msg.position[0]
+        self.current_pos[1] = msg.position[1]
+        self.current_pos[2] = msg.position[2]
+        self.current_vel[0] = msg.velocity[0]
+        self.current_vel[1] = msg.velocity[1]
+        self.current_vel[2] = msg.velocity[2]
+
+    def target_callback(self, msg):
+        # Dynamically update obstacle or target based on vision
+        # For this example, let's treat it as an obstacle we detected
+        self.obstacle_pos = np.array([msg.x, msg.y, msg.z])
+
+    def arm(self):
+        self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=1.0)
+        self.get_logger().info('Arming command sent')
+
+    def disarm(self):
+        self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=0.0)
+        self.get_logger().info('Disarming command sent')
+
+    def set_offboard_mode(self):
+        self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, param1=1.0, param2=6.0)
+        self.get_logger().info('Setting Offboard mode')
+
+    def publish_vehicle_command(self, command, **params):
+        msg = VehicleCommand()
+        msg.command = command
+        msg.param1 = params.get("param1", 0.0)
+        msg.param2 = params.get("param2", 0.0)
+        msg.param3 = params.get("param3", 0.0)
+        msg.param4 = params.get("param4", 0.0)
+        msg.param5 = params.get("param5", 0.0)
+        msg.param6 = params.get("param6", 0.0)
+        msg.param7 = params.get("param7", 0.0)
+        msg.target_system = self.drone_id
+        msg.target_component = 1
+        msg.source_system = 255
+        msg.source_component = 1
+        msg.from_external = True
+        msg.timestamp = getattr(self, "px4_timestamp", 0)
+        self.vehicle_command_publisher.publish(msg)
+
+    def publish_offboard_control_heartbeat(self):
+        # Must be sent constantly to keep offboard mode alive
+        msg = OffboardControlMode()
+        msg.position = True
+        msg.velocity = True
+        msg.acceleration = True
+        msg.attitude = False
+        msg.body_rate = False
+        msg.timestamp = getattr(self, "px4_timestamp", 0)
+        self.offboard_control_mode_publisher.publish(msg)
 
     def timer_callback(self):
-        msg = PoseStamped()
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.header.frame_id = 'map'
-        msg.pose.position.x = 1.0
-        msg.pose.position.y = 0.0
-        msg.pose.position.z = 2.0
-        self.publisher_.publish(msg)
+        # Always publish heartbeat
+        self.publish_offboard_control_heartbeat()
+
+        t_elapsed = time.time() - self.start_time
+
+        # STATE MACHINE: Independent from GCS
+        if self.mission_state == "INIT":
+            # Must publish setpoints before PX4 accepts offboard mode
+            msg = TrajectorySetpoint()
+            msg.position = [float(self.current_pos[0]), float(self.current_pos[1]), float(self.current_pos[2])]
+            msg.velocity = [0.0, 0.0, 0.0]
+            msg.acceleration = [0.0, 0.0, 0.0]
+            msg.yaw = 0.0
+            msg.timestamp = getattr(self, "px4_timestamp", 0)
+            self.trajectory_setpoint_publisher.publish(msg)
+            
+            # Wait a few seconds for sensors to initialize
+            if t_elapsed > 3.0:
+                # Send both commands continuously until both states are reached
+                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                    self.set_offboard_mode()
+                
+                if self.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                    self.arm()
+                    
+                if self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD and self.arming_state == VehicleStatus.ARMING_STATE_ARMED:
+                    self.mission_state = "TAKEOFF"
+                    self.get_logger().info("Mission Phase: TAKEOFF")
+
+        elif self.mission_state == "TAKEOFF":
+            # Just go straight up
+            self.target_pos = np.array([self.current_pos[0], self.current_pos[1], self.takeoff_alt])
+            if abs(self.current_pos[2] - self.takeoff_alt) < 0.5:
+                self.mission_state = "FLY"
+                # Set actual mission target
+                self.target_pos = np.array([20.0, 20.0, self.takeoff_alt])
+                self.get_logger().info("Mission Phase: FLY TO TARGET")
+
+        elif self.mission_state == "FLY":
+            # Check if reached target
+            dist = np.linalg.norm(self.current_pos[0:2] - self.target_pos[0:2])
+            if dist < 1.0:
+                self.get_logger().info("Target Reached! Returning home...")
+                self.target_pos = np.array([0.0, 0.0, self.takeoff_alt])
+                self.mission_state = "RETURN"
+
+        elif self.mission_state == "RETURN":
+            dist = np.linalg.norm(self.current_pos[0:2] - self.target_pos[0:2])
+            if dist < 1.0:
+                self.get_logger().info("Home Reached. Landing...")
+                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
+                self.mission_state = "LAND"
+
+        # --- MPC CALCULATION ---
+        if self.mission_state in ["TAKEOFF", "FLY", "RETURN"]:
+            # State vector: [px, py, pz, vx, vy, vz]
+            x_current = np.concatenate([self.current_pos, self.current_vel])
+            
+            # Create a simple straight-line reference trajectory to the target
+            traj = np.tile(self.target_pos.reshape(3,1), (1, self.mpc.N))
+            
+            # Solve MPC
+            try:
+                u_opt, x_opt = self.mpc.solve(x_current, traj, self.obstacle_pos)
+            except Exception as e:
+                self.get_logger().warn(f"MPC failed: {e}")
+                u_opt = np.zeros(3)
+                x_opt = np.tile(x_current.reshape(6,1), (1, self.mpc.N+1))
+            
+            # Extract next desired state from MPC trajectory (step 1)
+            next_pos = x_opt[0:3, 1]
+            next_vel = x_opt[3:6, 1]
+            next_acc = u_opt
+
+            # Send to PX4
+            msg = TrajectorySetpoint()
+            msg.position = [float(next_pos[0]), float(next_pos[1]), float(next_pos[2])]
+            msg.velocity = [float(next_vel[0]), float(next_vel[1]), float(next_vel[2])]
+            msg.acceleration = [float(next_acc[0]), float(next_acc[1]), float(next_acc[2])]
+            msg.yaw = float(math.atan2(next_vel[1], next_vel[0])) # point nose to velocity
+            msg.timestamp = getattr(self, "px4_timestamp", 0)
+            self.trajectory_setpoint_publisher.publish(msg)
 
 def main(args=None):
     rclpy.init(args=args)
