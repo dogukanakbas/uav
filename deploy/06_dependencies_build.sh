@@ -33,6 +33,7 @@ install(PROGRAMS
   scripts/vision_ekf_node.py
   scripts/simulated_target_node.py
   scripts/webcam_yolo_node.py
+  scripts/gazebo_yolo_node.py
   scripts/gcs_server_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -41,6 +42,7 @@ install(DIRECTORY
   launch
   config
   gcs_web
+  models
   DESTINATION share/${PROJECT_NAME}
 )
 
@@ -59,5 +61,5 @@ if ! grep -q "export PX4_DIR=/root/PX4-Autopilot" ~/.bashrc; then
     echo "export PX4_DIR=/root/PX4-Autopilot" >> ~/.bashrc
 fi
 
-chmod +x /root/launch_gz_harmonic_swarm.sh
+chmod +x /root/ros2_ws/deploy/launch_gz_harmonic_swarm.sh /root/ros2_ws/deploy/launch_gazebo_classic_swarm.sh
 echo "Step 6 Completed successfully! Server is READY."

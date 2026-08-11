@@ -21,6 +21,7 @@ install(PROGRAMS
   scripts/vision_ekf_node.py
   scripts/simulated_target_node.py
   scripts/webcam_yolo_node.py
+  scripts/gazebo_yolo_node.py
   scripts/gcs_server_node.py
   scripts/mpc_solver.py
   scripts/ekf_tracker.py
@@ -28,11 +29,12 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 
-# Install launch and config directories
+# Install launch, config and model resource directories
 install(DIRECTORY
   launch
   config
   gcs_web
+  models
   DESTINATION share/${PROJECT_NAME}
 )
 
