@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped
@@ -10,6 +11,13 @@ try:
     YOLO_AVAILABLE = True
 except ImportError:
     YOLO_AVAILABLE = False
+
+try:
+    from ament_index_python.packages import get_package_share_directory
+    MODEL_PATH = os.path.join(get_package_share_directory('uav_mpc_planner'), 'models', 'yolov8n.pt')
+except Exception:
+    # Fallback if running outside an installed ROS 2 workspace
+    MODEL_PATH = os.path.join(os.path.dirname(__file__), '..', 'models', 'yolov8n.pt')
 
 from std_msgs.msg import String
 from sensor_msgs.msg import CompressedImage, Image
@@ -42,7 +50,7 @@ class GazeboYoloNode(Node):
             self.get_logger().error("ultralytics package not found! Please run: pip install ultralytics")
             self.model = None
         else:
-            self.model = YOLO('yolov8n.pt')
+            self.model = YOLO(MODEL_PATH)
             
         self.get_logger().info("Gazebo YOLO Node Started. Waiting for camera images...")
 
