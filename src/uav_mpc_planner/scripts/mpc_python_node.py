@@ -36,7 +36,7 @@ class MpcPythonNode(Node):
 
         # Subscribers
         self.vehicle_status_subscriber = self.create_subscription(
-            VehicleStatus, 'fmu/out/vehicle_status', self.vehicle_status_callback, qos_profile)
+            VehicleStatus, 'fmu/out/vehicle_status_v4', self.vehicle_status_callback, qos_profile)
         self.vehicle_odometry_subscriber = self.create_subscription(
             VehicleOdometry, 'fmu/out/vehicle_odometry', self.vehicle_odometry_callback, qos_profile)
         
@@ -141,21 +141,25 @@ class MpcPythonNode(Node):
         if self.mission_state == "INIT":
             # Must publish setpoints before PX4 accepts offboard mode
             msg = TrajectorySetpoint()
-            msg.position = [float(self.current_pos[0]), float(self.current_pos[1]), float(self.current_pos[2])]
+            msg.position = [float(self.current_pos[0]), float(self.current_pos[1]), float(self.takeoff_alt)]
             msg.velocity = [0.0, 0.0, 0.0]
             msg.acceleration = [0.0, 0.0, 0.0]
             msg.yaw = 0.0
             msg.timestamp = getattr(self, "px4_timestamp", 0)
             self.trajectory_setpoint_publisher.publish(msg)
             
-            # Wait a few seconds for sensors to initialize
-            if t_elapsed > 3.0:
-                # Send both commands continuously until both states are reached
-                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
-                    self.set_offboard_mode()
+            # Wait a few seconds for sensors to initialize, then send commands every ~1s
+            if t_elapsed > 5.0:
+                if not hasattr(self, "_cmd_counter"):
+                    self._cmd_counter = 0
+                self._cmd_counter += 1
                 
-                if self.arming_state != VehicleStatus.ARMING_STATE_ARMED:
-                    self.arm()
+                # Send offboard + arm commands every 10 cycles (= 1 second at 10Hz)
+                if self._cmd_counter % 10 == 0:
+                    if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                        self.set_offboard_mode()
+                    if self.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                        self.arm()
                     
                 if self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD and self.arming_state == VehicleStatus.ARMING_STATE_ARMED:
                     self.mission_state = "TAKEOFF"
