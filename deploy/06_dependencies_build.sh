@@ -34,6 +34,7 @@ install(PROGRAMS
   scripts/simulated_target_node.py
   scripts/webcam_yolo_node.py
   scripts/gazebo_yolo_node.py
+  scripts/yolo_target_tracker.py
   scripts/gcs_server_node.py
   DESTINATION lib/${PROJECT_NAME}
 )

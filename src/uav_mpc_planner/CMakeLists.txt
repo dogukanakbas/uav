@@ -22,6 +22,7 @@ install(PROGRAMS
   scripts/simulated_target_node.py
   scripts/webcam_yolo_node.py
   scripts/gazebo_yolo_node.py
+  scripts/yolo_target_tracker.py
   scripts/gcs_server_node.py
   scripts/mpc_solver.py
   scripts/ekf_tracker.py
