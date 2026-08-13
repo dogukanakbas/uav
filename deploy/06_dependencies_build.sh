@@ -56,6 +56,17 @@ install(DIRECTORY
 
 ament_package()
 EOF
+# NOTE: this step used to overwrite uav_mpc_planner/CMakeLists.txt in place with a
+# stripped-down version (no px4_msgs, no C++ node) to work around a CasADi build
+# failure -- and that stripped version was also missing scripts/mpc_solver.py,
+# scripts/ekf_tracker.py and scripts/tensorrt_yolov8.py from its install(PROGRAMS ...),
+# which are imported by mpc_python_node.py / vision_ekf_node.py at runtime, so a server
+# provisioned that way would fail on import once those nodes actually ran.
+#
+# The checked-in CMakeLists.txt now installs all scripts and only builds the C++
+# mpc_controller_node if CasADi's C++ SDK is actually found (find_package(casadi) is
+# QUIET, not REQUIRED) -- see the comment block in that file for why the CasADi *Python*
+# package installed above does not satisfy that. So we no longer need to override it here.
 
 cd /root/ros2_ws
 source /opt/ros/humble/setup.bash

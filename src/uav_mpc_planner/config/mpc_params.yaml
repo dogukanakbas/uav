@@ -19,3 +19,15 @@ vision_ekf_node:
     engine_path: "/path/to/yolov8n.engine"
     known_object_width: 0.5
     dt: 0.05
+    # Camera intrinsics for the pinhole 3D estimate (TensorRTYOLOv8.estimate_3d_position).
+    # These are placeholder defaults for a generic 640x480 / ~60deg-HFOV camera -- replace
+    # with your actual calibrated intrinsics (e.g. from `ros2 run camera_calibration
+    # cameracalibrator` or your camera's factory calibration) before trusting distance
+    # estimates on real hardware.
+    camera_fx: 554.25
+    camera_fy: 554.25
+    camera_cx: 320.0
+    camera_cy: 240.0
+    # How long (seconds) to keep publishing on a coasted EKF prediction after the last
+    # real detection before going silent instead of freewheeling on a stale estimate.
+    detection_timeout_sec: 1.0
