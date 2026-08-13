@@ -14,6 +14,48 @@ if [ ! -d "px4_msgs" ]; then
     git checkout release/1.14
 fi
 
+cd /root/ros2_ws/src/uav_mpc_planner
+# Fix CMakeLists.txt for Ubuntu (remove C++ node to avoid casadi compilation error)
+cat << 'EOF' > CMakeLists.txt
+cmake_minimum_required(VERSION 3.8)
+project(uav_mpc_planner)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(mavros_msgs REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+
+install(PROGRAMS
+  scripts/mpc_python_node.py
+  scripts/vision_ekf_node.py
+  scripts/simulated_target_node.py
+  scripts/webcam_yolo_node.py
+  scripts/gazebo_yolo_node.py
+  scripts/yolo_target_tracker.py
+  scripts/gcs_server_node.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+install(DIRECTORY
+  launch
+  config
+  gcs_web
+  models
+  DESTINATION share/${PROJECT_NAME}
+)
+
+install(DIRECTORY
+  scripts/mission_planner
+  DESTINATION lib/${PROJECT_NAME}
+  PATTERN "tests" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+)
+
+ament_package()
+EOF
 # NOTE: this step used to overwrite uav_mpc_planner/CMakeLists.txt in place with a
 # stripped-down version (no px4_msgs, no C++ node) to work around a CasADi build
 # failure -- and that stripped version was also missing scripts/mpc_solver.py,
