@@ -1,0 +1,172 @@
+"""
+Turns a validated :class:`~mission_planner.schema.MissionPlan` into calls against a
+:class:`DroneCommandPort`. Deliberately has no idea where that port comes from --
+:mod:`mission_planner.ros_bridge` is the only module that binds it to real ROS/MAVROS
+calls; tests bind it to an in-memory recorder instead (dependency inversion + Liskov
+substitutability at the same seam).
+
+New instruction types are added via :meth:`PlanExecutor.register` (open/closed --
+extending behaviour never means editing :meth:`PlanExecutor.execute`). This is the
+extension point later project phases (object detection, object tracking, autonomous
+navigation) are expected to use once ``DETECT_OBJECT``/``FOLLOW_OBJECT``/
+``AUTONOMOUS_NAV`` get real implementations -- see ``README.md``.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Protocol
+
+from .schema import Instruction, InstructionType, MissionPlan, RESERVED_TYPES
+
+__all__ = [
+    "DroneCommandPort",
+    "InstructionHandler",
+    "UnsupportedInstructionError",
+    "ExecutionError",
+    "PlanExecutor",
+]
+
+
+class DroneCommandPort(Protocol):
+    """The minimal capability surface a plan executor needs from a drone/GCS node.
+
+    Intentionally narrow (interface segregation) -- a handler can reach exactly these
+    six operations, not a ``GCSServerNode``'s full surface (logger, raw ROS
+    publishers/subscriptions, telemetry dict, ...). Any object with these six methods
+    satisfies this Protocol structurally; no explicit inheritance required, which is
+    what lets both the real ROS adapter (``ros_bridge.GCSNodeCommandAdapter``) and a
+    plain in-memory test fake serve as the same role.
+    """
+
+    def get_local_position(self) -> tuple[float, float, float]:
+        """Return the drone's current (x, y, altitude) in meters."""
+
+    def arm(self, value: bool) -> None:
+        ...
+
+    def takeoff(self, altitude_m: float) -> None:
+        ...
+
+    def set_flight_mode(self, custom_mode: str) -> None:
+        """Set the underlying autopilot custom mode string, e.g. "OFFBOARD", "AUTO.LAND"."""
+
+    def set_mission_mode(self, mode: str) -> None:
+        """Publish on uav/mission_mode -- one of TRACK/KAMIKAZE/SCAN/GOTO, the
+        vocabulary mpc_controller_node.cpp's mission_mode_ state machine understands."""
+
+    def goto_relative(self, dx_m: float, dy_m: float, dz_m: float) -> None:
+        """Command a body-relative waypoint offset from the drone's current position."""
+
+
+InstructionHandler = Callable[[DroneCommandPort, Mapping[str, Any]], str]
+
+
+class UnsupportedInstructionError(RuntimeError):
+    """Raised when a plan step's instruction type has no registered handler --
+    either because it's one of the RESERVED_TYPES (a later-phase instruction that
+    hasn't been implemented yet) or a genuinely unknown type. Never silently skipped:
+    a flight command that can't be carried out must be reported, not swallowed."""
+
+
+class ExecutionError(RuntimeError):
+    """Raised when a registered handler itself fails while executing a step."""
+
+
+def _handle_takeoff(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    altitude_m = float(params["altitude_m"])
+    drone.arm(True)
+    drone.takeoff(altitude_m)
+    drone.set_flight_mode("OFFBOARD")
+    return f"TAKEOFF: arming and climbing to {altitude_m:.1f}m."
+
+
+def _handle_land(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    drone.set_flight_mode("AUTO.LAND")
+    return "LAND: returning to auto-land."
+
+
+def _handle_goto(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    dx_m, dy_m, dz_m = float(params["dx_m"]), float(params["dy_m"]), float(params["dz_m"])
+    drone.set_mission_mode("GOTO")
+    drone.set_flight_mode("OFFBOARD")
+    drone.goto_relative(dx_m, dy_m, dz_m)
+    return f"GOTO: moving by (dx={dx_m:.1f}, dy={dy_m:.1f}, dz={dz_m:.1f})m."
+
+
+def _handle_scan(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    drone.set_mission_mode("SCAN")
+    drone.set_flight_mode("OFFBOARD")
+    return "SCAN: search pattern engaged."
+
+
+def _handle_track(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    drone.set_mission_mode("TRACK")
+    drone.set_flight_mode("OFFBOARD")
+    return "TRACK: tracking mode engaged."
+
+
+def _handle_kamikaze(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    drone.set_mission_mode("KAMIKAZE")
+    drone.set_flight_mode("OFFBOARD")
+    return "KAMIKAZE: engaging target."
+
+
+def _handle_clarify(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    # No ROS effect on purpose -- plan.reply already carries the clarifying question.
+    return ""
+
+
+_DEFAULT_HANDLERS: dict[InstructionType, InstructionHandler] = {
+    InstructionType.TAKEOFF: _handle_takeoff,
+    InstructionType.LAND: _handle_land,
+    InstructionType.GOTO: _handle_goto,
+    InstructionType.SCAN: _handle_scan,
+    InstructionType.TRACK: _handle_track,
+    InstructionType.KAMIKAZE: _handle_kamikaze,
+    InstructionType.CLARIFY: _handle_clarify,
+}
+
+
+class PlanExecutor:
+    """Runs a :class:`MissionPlan` step by step against a :class:`DroneCommandPort`.
+
+    Stops at the first failing step -- a flight plan is not "best effort"; if step 2
+    of 3 can't be carried out, steps 3+ (which may include arm/takeoff/mode changes)
+    must not run silently after a partial failure.
+    """
+
+    def __init__(self, extra_handlers: Mapping[InstructionType, InstructionHandler] | None = None) -> None:
+        self._handlers: dict[InstructionType, InstructionHandler] = dict(_DEFAULT_HANDLERS)
+        if extra_handlers:
+            self._handlers.update(extra_handlers)
+
+    def register(self, instr_type: InstructionType, handler: InstructionHandler) -> None:
+        """Register (or override) the handler for an instruction type. This is the
+        open/closed extension point for later phases -- e.g. once object detection
+        is implemented: ``executor.register(InstructionType.DETECT_OBJECT, handler)``."""
+        self._handlers[instr_type] = handler
+
+    def execute(self, plan: MissionPlan, drone: DroneCommandPort) -> list[str]:
+        results: list[str] = []
+        for step_index, instruction in enumerate(plan.instructions):
+            handler = self._handlers.get(instruction.type)
+            if handler is None:
+                reason = "reserved for a later phase" if instruction.type in RESERVED_TYPES else "unknown"
+                raise UnsupportedInstructionError(
+                    f"step {step_index} ({instruction.type.value}): no executor handler registered ({reason})"
+                )
+            results.append(self._run_step(step_index, instruction, handler, drone))
+        return [r for r in results if r]
+
+    @staticmethod
+    def _run_step(
+        step_index: int,
+        instruction: Instruction,
+        handler: InstructionHandler,
+        drone: DroneCommandPort,
+    ) -> str:
+        try:
+            return handler(drone, instruction.params)
+        except UnsupportedInstructionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - deliberately wraps any handler failure
+            raise ExecutionError(f"step {step_index} ({instruction.type.value}) failed: {exc}") from exc

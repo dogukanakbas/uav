@@ -1,0 +1,115 @@
+import unittest
+
+from mission_planner.executor import ExecutionError, PlanExecutor, UnsupportedInstructionError
+from mission_planner.schema import Instruction, InstructionType, MissionPlan
+
+
+class _FakeDrone:
+    """In-memory DroneCommandPort recorder -- satisfies the Protocol structurally,
+    no inheritance needed. `fail_on` names a method that should raise instead of
+    recording, to exercise the executor's stop-on-first-failure behavior."""
+
+    def __init__(self, fail_on: str | None = None):
+        self.calls: list[tuple[str, tuple]] = []
+        self._fail_on = fail_on
+        self._position = (1.0, 2.0, 3.0)
+
+    def _record(self, name: str, *args):
+        if self._fail_on == name:
+            raise RuntimeError(f"simulated failure in {name}")
+        self.calls.append((name, args))
+
+    def get_local_position(self):
+        return self._position
+
+    def arm(self, value):
+        self._record("arm", value)
+
+    def takeoff(self, altitude_m):
+        self._record("takeoff", altitude_m)
+
+    def set_flight_mode(self, custom_mode):
+        self._record("set_flight_mode", custom_mode)
+
+    def set_mission_mode(self, mode):
+        self._record("set_mission_mode", mode)
+
+    def goto_relative(self, dx_m, dy_m, dz_m):
+        self._record("goto_relative", dx_m, dy_m, dz_m)
+
+
+def _plan(*instructions: Instruction) -> MissionPlan:
+    return MissionPlan(instructions=tuple(instructions), reply="test plan")
+
+
+class PlanExecutorTests(unittest.TestCase):
+    def test_takeoff_then_goto_records_correct_calls_in_order(self):
+        drone = _FakeDrone()
+        plan = _plan(
+            Instruction(InstructionType.TAKEOFF, {"altitude_m": 5.0}),
+            Instruction(InstructionType.GOTO, {"dx_m": 10.0, "dy_m": 0.0, "dz_m": 0.0}),
+        )
+        PlanExecutor().execute(plan, drone)
+
+        call_names = [name for name, _ in drone.calls]
+        self.assertEqual(
+            call_names,
+            ["arm", "takeoff", "set_flight_mode", "set_mission_mode", "set_flight_mode", "goto_relative"],
+        )
+        self.assertEqual(drone.calls[1], ("takeoff", (5.0,)))
+        self.assertEqual(drone.calls[-1], ("goto_relative", (10.0, 0.0, 0.0)))
+
+    def test_land_calls_set_flight_mode_auto_land(self):
+        drone = _FakeDrone()
+        PlanExecutor().execute(_plan(Instruction(InstructionType.LAND, {})), drone)
+        self.assertIn(("set_flight_mode", ("AUTO.LAND",)), drone.calls)
+
+    def test_clarify_produces_zero_drone_calls(self):
+        drone = _FakeDrone()
+        results = PlanExecutor().execute(_plan(Instruction(InstructionType.CLARIFY, {})), drone)
+        self.assertEqual(drone.calls, [])
+        self.assertEqual(results, [])
+
+    def test_reserved_instruction_raises_unsupported_error(self):
+        drone = _FakeDrone()
+        with self.assertRaises(UnsupportedInstructionError):
+            PlanExecutor().execute(_plan(Instruction(InstructionType.WAIT, {"seconds": 3})), drone)
+
+    def test_first_step_failure_halts_remaining_steps(self):
+        drone = _FakeDrone(fail_on="arm")
+        plan = _plan(
+            Instruction(InstructionType.TAKEOFF, {"altitude_m": 5.0}),
+            Instruction(InstructionType.GOTO, {"dx_m": 10.0, "dy_m": 0.0, "dz_m": 0.0}),
+        )
+        with self.assertRaises(ExecutionError):
+            PlanExecutor().execute(plan, drone)
+
+        call_names = [name for name, _ in drone.calls]
+        self.assertNotIn("goto_relative", call_names)
+
+    def test_custom_handler_registration_extends_without_modifying_executor(self):
+        drone = _FakeDrone()
+        executor = PlanExecutor()
+        invoked = []
+
+        def fake_detect_object_handler(drone_port, params):
+            invoked.append(params)
+            return "DETECT_OBJECT: (test stub) looking for target."
+
+        executor.register(InstructionType.DETECT_OBJECT, fake_detect_object_handler)
+        results = executor.execute(
+            _plan(Instruction(InstructionType.DETECT_OBJECT, {"target_class": "person"})), drone
+        )
+
+        self.assertEqual(invoked, [{"target_class": "person"}])
+        self.assertEqual(results, ["DETECT_OBJECT: (test stub) looking for target."])
+
+    def test_execute_returns_per_step_status_strings(self):
+        drone = _FakeDrone()
+        results = PlanExecutor().execute(_plan(Instruction(InstructionType.SCAN, {})), drone)
+        self.assertEqual(len(results), 1)
+        self.assertIn("SCAN", results[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
