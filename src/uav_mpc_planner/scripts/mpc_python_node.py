@@ -49,7 +49,7 @@ class MpcPythonNode(Node):
         
         # State variables
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
-        self.arming_state = VehicleStatus.ARMING_STATE_STANDBY
+        self.arming_state = VehicleStatus.ARMING_STATE_DISARMED
         self.current_pos = np.zeros(3)
         self.current_vel = np.zeros(3)
         self.target_pos = np.array([10.0, 10.0, -5.0]) # Default mission target (z is down in NED)
