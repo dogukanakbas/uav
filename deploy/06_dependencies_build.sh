@@ -47,6 +47,13 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(DIRECTORY
+  scripts/mission_planner
+  DESTINATION lib/${PROJECT_NAME}
+  PATTERN "tests" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+)
+
 ament_package()
 EOF
 

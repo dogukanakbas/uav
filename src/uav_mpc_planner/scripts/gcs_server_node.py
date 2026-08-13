@@ -16,24 +16,48 @@ from mavros_msgs.msg import State
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
 from sensor_msgs.msg import CompressedImage
 
+from mission_planner.executor import ExecutionError, PlanExecutor, UnsupportedInstructionError
+from mission_planner.llm_provider import RuleBasedLLMProvider
+from mission_planner.planner import MissionPlanner, PlannerError
+from mission_planner.ros_bridge import GCSNodeCommandAdapter
+
+# Only "rule_based" is wired in today -- no LLM vendor/SDK has been chosen yet (see
+# mission_planner/README.md, "Adding a real LLM provider"). Fail loudly on an
+# unsupported value instead of silently falling back, so a typo/misconfiguration in
+# deployment doesn't quietly downgrade the operator's command understanding.
+_SUPPORTED_LLM_PROVIDERS = ("rule_based",)
+
+
+def _build_mission_planner() -> MissionPlanner:
+    provider_name = os.environ.get("UAV_LLM_PROVIDER", "rule_based")
+    if provider_name != "rule_based":
+        raise RuntimeError(
+            f"UAV_LLM_PROVIDER={provider_name!r} is not implemented yet. "
+            f"Supported values: {_SUPPORTED_LLM_PROVIDERS}. "
+            "See src/uav_mpc_planner/scripts/mission_planner/README.md "
+            "('Adding a real LLM provider') to wire one in."
+        )
+    return MissionPlanner(RuleBasedLLMProvider())
+
+
 class GCSServerNode(Node):
     def __init__(self):
         super().__init__('gcs_server_node')
-        
+
         # ROS 2 Subscriptions
         self.create_subscription(PoseStamped, 'mavros/local_position/pose', self.pose_cb, 10)
         self.create_subscription(State, 'mavros/state', self.state_cb, 10)
         self.create_subscription(CompressedImage, 'uav/camera/image_compressed', self.image_cb, 10)
-        
+
         # ROS 2 Publishers
         self.mode_pub = self.create_publisher(String, 'uav/mission_mode', 10)
         self.waypoint_pub = self.create_publisher(PoseStamped, 'uav/gcs_waypoint', 10)
-        
+
         # ROS 2 Services
         self.arming_cli = self.create_client(CommandBool, 'mavros/cmd/arming')
         self.takeoff_cli = self.create_client(CommandTOL, 'mavros/cmd/takeoff')
         self.setmode_cli = self.create_client(SetMode, 'mavros/set_mode')
-        
+
         # Telemetry Data
         self.telemetry = {
             "altitude": 0.0,
@@ -43,10 +67,16 @@ class GCSServerNode(Node):
             "armed": False,
             "mission": "TRACK"
         }
-        
+
         # Video Frame (latest)
         self.latest_frame = None
-        
+
+        # AI Mission Commander: free-text (TR/EN) -> MissionPlan -> drone calls.
+        # See mission_planner/README.md for the full pipeline and SOLID rationale.
+        self.mission_planner = _build_mission_planner()
+        self.plan_executor = PlanExecutor()
+        self.command_port = GCSNodeCommandAdapter(self)
+
         self.get_logger().info("GCS ROS2 Node Initialized.")
 
     def pose_cb(self, msg):
@@ -62,77 +92,30 @@ class GCSServerNode(Node):
         self.latest_frame = msg.data
 
     def handle_chat_command(self, text):
-        import re
-        text = text.lower()
-        response = "Komut anlaşılamadı. Lütfen 'kalkış', 'kamikaze', 'takip', 'tara' veya '10 metre ileri' gibi kelimeler kullanın."
-        
-        # Parse GOTO / Position Commands
-        match_fwd = re.search(r'(\d+)\s*metre\s*(ileri)', text)
-        match_bwd = re.search(r'(\d+)\s*metre\s*(geri)', text)
-        match_right = re.search(r'(\d+)\s*metre\s*(sağa|sağ)', text)
-        match_left = re.search(r'(\d+)\s*metre\s*(sola|sol)', text)
-        match_up = re.search(r'(\d+)\s*metre\s*(yüksel|yukarı)', text)
-        match_down = re.search(r'(\d+)\s*metre\s*(alçal|aşağı)', text)
+        """Free-text (Turkish or English) -> MissionPlan -> drone instructions.
 
-        dx, dy, dz = 0.0, 0.0, 0.0
-        if match_fwd: dx = float(match_fwd.group(1))
-        if match_bwd: dx = -float(match_bwd.group(1))
-        if match_left: dy = float(match_left.group(1))
-        if match_right: dy = -float(match_right.group(1))
-        if match_up: dz = float(match_up.group(1))
-        if match_down: dz = -float(match_down.group(1))
+        Synchronous and side-effect-heavy on purpose (matches the rest of this
+        class), but must never be awaited/called directly from the asyncio event
+        loop -- see the `run_in_executor` call at the /ws handler below. Never
+        raises: any failure in planning or execution is turned into an
+        operator-facing message instead of crashing the caller.
+        """
+        try:
+            plan = self.mission_planner.build_plan(text)
+        except PlannerError as exc:
+            self.get_logger().warning(f"Mission planner could not build a plan: {exc}")
+            return (
+                "Komut anlaşılamadı, lütfen tekrar deneyin. / "
+                "Command not understood, please rephrase."
+            )
 
-        if dx != 0 or dy != 0 or dz != 0:
-            mode_msg = String()
-            mode_msg.data = "GOTO"
-            self.mode_pub.publish(mode_msg)
-            self.telemetry["mission"] = "GOTO"
-            self.send_setmode("OFFBOARD")
-            
-            wp = PoseStamped()
-            wp.header.stamp = self.get_clock().now().to_msg()
-            wp.header.frame_id = "map"
-            wp.pose.position.x = self.telemetry["x"] + dx
-            wp.pose.position.y = self.telemetry["y"] + dy
-            wp.pose.position.z = self.telemetry["altitude"] + dz
-            self.waypoint_pub.publish(wp)
-            return f"GOTO KABUL EDİLDİ: Uçak istenilen koordinata (X:+{dx}m, Y:+{dy}m, Z:+{dz}m) otonom uçuş gerçekleştiriyor."
-            
-        elif "tara" in text or "devriye" in text:
-            msg = String()
-            msg.data = "SCAN"
-            self.mode_pub.publish(msg)
-            self.telemetry["mission"] = "SCAN"
-            self.send_setmode("OFFBOARD")
-            response = "TARAMA GÖREVİ ONAYLANDI! Otopilot zikzak (devriye) rotası oluşturuyor."
+        try:
+            step_results = self.plan_executor.execute(plan, self.command_port)
+        except (UnsupportedInstructionError, ExecutionError) as exc:
+            self.get_logger().error(f"Mission plan execution failed: {exc}")
+            return f"{plan.reply}\n{exc}"
 
-        elif "kalkış" in text or "takeoff" in text or "kalk" in text:
-            self.send_arm(True)
-            self.send_takeoff(493.0)
-            self.send_setmode("OFFBOARD")
-            response = "Anlaşıldı komutanım. Uçak motorları çalıştırıldı, 5 metre irtifaya kalkış yapılıyor ve kontrol Otopilot'a (Yapay Zeka) devrediliyor!"
-            
-        elif "kamikaze" in text or "saldır" in text:
-            msg = String()
-            msg.data = "KAMIKAZE"
-            self.mode_pub.publish(msg)
-            self.telemetry["mission"] = "KAMIKAZE"
-            self.send_setmode("OFFBOARD")
-            response = "KAMIKAZE GÖREVİ ONAYLANDI! Güvenli mesafe iptal edildi, Otopilot (OFFBOARD) aktif!"
-            
-        elif "takip" in text or "koru" in text:
-            msg = String()
-            msg.data = "TRACK"
-            self.mode_pub.publish(msg)
-            self.telemetry["mission"] = "TRACK"
-            self.send_setmode("OFFBOARD")
-            response = "Takip modu aktif. Otopilot (OFFBOARD) devrede."
-            
-        elif "in" in text or "land" in text:
-            self.send_setmode("AUTO.LAND")
-            response = "Uçağa iniş (Land) komutu verildi. Üsse dönülüyor."
-            
-        return response
+        return "\n".join(part for part in [plan.reply, *step_results] if part)
 
     # Service helpers
     def send_arm(self, value):
@@ -187,8 +170,18 @@ async def websocket_endpoint(websocket: WebSocket):
             data = await websocket.receive_text()
             msg = json.loads(data)
             if msg.get("type") == "chat":
-                # Handle chat command
-                reply = ros_node.handle_chat_command(msg.get("text", ""))
+                # handle_chat_command is synchronous and may eventually call out to a
+                # real LLM over the network -- run it on a worker thread so it never
+                # blocks this coroutine's event loop (which also drives telemetry/video
+                # broadcast for every connected client).
+                try:
+                    loop = asyncio.get_running_loop()
+                    reply = await loop.run_in_executor(
+                        None, ros_node.handle_chat_command, msg.get("text", "")
+                    )
+                except Exception:
+                    ros_node.get_logger().exception("Unexpected error handling chat command")
+                    reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
                 # Send back the reply
                 await websocket.send_text(json.dumps({
                     "type": "chat_reply",

@@ -39,6 +39,18 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
+# Install the mission_planner subpackage next to the flat-installed scripts above, so
+# `from mission_planner.schema import ...` in gcs_server_node.py resolves the same way
+# `from mpc_solver import MPCSolver` already does today (Python puts an installed
+# script's own directory on sys.path[0]). Tests are dev-time only, run against the
+# source tree -- excluded from the installed runtime artifact.
+install(DIRECTORY
+  scripts/mission_planner
+  DESTINATION lib/${PROJECT_NAME}
+  PATTERN "tests" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+)
+
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)
