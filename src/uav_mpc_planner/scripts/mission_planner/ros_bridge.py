@@ -34,8 +34,11 @@ class GCSNodeCommandAdapter:
     since dropping either would be a silent regression:
       * ``set_mission_mode`` also updates ``node.telemetry["mission"]`` -- the GCS
         web dashboard reads this field directly for the "MISSION" status chip.
-      * ``goto_relative`` stamps the waypoint with ``node.get_clock().now().to_msg()``,
-        same as the original inline waypoint-publishing code.
+      * ``goto_relative``/``goto_absolute`` stamp the waypoint with
+        ``node.get_clock().now().to_msg()``, same as the original inline waypoint-publishing
+        code. ``goto_absolute`` (map-click-driven missions, see ``manual_plan.py``) publishes
+        the given coordinates as-is; ``goto_relative`` (chat-driven, e.g. "10 metre ileri")
+        adds them to the drone's current position first.
     """
 
     def __init__(self, node: "GCSServerNode") -> None:
@@ -62,11 +65,16 @@ class GCSNodeCommandAdapter:
 
     def goto_relative(self, dx_m: float, dy_m: float, dz_m: float) -> None:
         x, y, altitude = self.get_local_position()
+        self._publish_waypoint(x + dx_m, y + dy_m, altitude + dz_m)
 
+    def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
+        self._publish_waypoint(x_m, y_m, z_m)
+
+    def _publish_waypoint(self, x: float, y: float, z: float) -> None:
         waypoint = PoseStamped()
         waypoint.header.stamp = self._node.get_clock().now().to_msg()
         waypoint.header.frame_id = "map"
-        waypoint.pose.position.x = x + dx_m
-        waypoint.pose.position.y = y + dy_m
-        waypoint.pose.position.z = altitude + dz_m
+        waypoint.pose.position.x = x
+        waypoint.pose.position.y = y
+        waypoint.pose.position.z = z
         self._node.waypoint_pub.publish(waypoint)

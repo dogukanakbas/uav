@@ -13,12 +13,18 @@ def generate_launch_description():
     )
     ld.add_action(xrce_agent)
 
-    # GCS Server Node (Python) - Runs once globally for the whole swarm
+    # GCS Server Node (Python) - Runs once globally for the whole swarm.
+    # UAV_STACK=px4_native tells it to command mpc_python_node.py (via
+    # mission_planner/ros_bridge_px4_native.py) instead of MAVROS -- uav_mpc_launch.py
+    # sets neither of these, so the single-drone MAVROS stack is unaffected.
+    # UAV_TARGET_NS picks which drone in the swarm receives chat/map commands; only one
+    # for now, see ROADMAP.md for multi-drone assignment.
     gcs_node = Node(
         package='uav_mpc_planner',
         executable='gcs_server_node.py',
         name='gcs_server_node',
         output='screen',
+        additional_env={'UAV_STACK': 'px4_native', 'UAV_TARGET_NS': 'px4_1'},
     )
     ld.add_action(gcs_node)
 

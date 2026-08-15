@@ -298,6 +298,79 @@ body {
     box-shadow: 0 0 15px var(--accent-glow);
 }
 
+/* Map mission-assignment toolbar */
+.map-toolbar-btn {
+    margin-left: auto;
+    background: rgba(64, 224, 208, 0.1);
+    color: var(--accent);
+    border: 1px solid rgba(64, 224, 208, 0.3);
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 0.75rem;
+    letter-spacing: 0.5px;
+    cursor: pointer;
+    transition: 0.2s;
+}
+.map-toolbar-btn:hover {
+    background: rgba(64, 224, 208, 0.2);
+    box-shadow: 0 0 10px var(--accent-glow);
+}
+.map-toolbar-btn.active {
+    background: var(--accent);
+    color: #000;
+}
+
+.map-mission-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 15px;
+    background: rgba(0, 0, 0, 0.3);
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    font-size: 0.8rem;
+}
+.map-mission-bar span {
+    color: var(--text-secondary);
+    margin-right: auto;
+}
+.map-mission-bar button {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: 0.2s;
+}
+.map-mission-bar button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+#map-mission-send:not(:disabled) {
+    background: var(--accent);
+    color: #000;
+    border-color: var(--accent);
+}
+#map-mission-clear:not(:disabled):hover {
+    border-color: var(--danger);
+    color: var(--danger);
+}
+
+.mission-point-marker {
+    background: var(--accent);
+    color: #000;
+    font-weight: 800;
+    font-size: 0.75rem;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 8px var(--accent-glow);
+}
+
 /* Leaflet Dark Theme Overrides */
 .leaflet-layer,
 .leaflet-control-zoom-in,

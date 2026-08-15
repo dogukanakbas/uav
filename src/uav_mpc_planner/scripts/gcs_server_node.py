@@ -16,16 +16,26 @@ from mavros_msgs.msg import State
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
 from sensor_msgs.msg import CompressedImage
 
+from mission_planner import manual_plan
 from mission_planner.executor import ExecutionError, PlanExecutor, UnsupportedInstructionError
 from mission_planner.llm_provider import RuleBasedLLMProvider
 from mission_planner.planner import MissionPlanner, PlannerError
 from mission_planner.ros_bridge import GCSNodeCommandAdapter
+from mission_planner.ros_bridge_px4_native import Px4NativeCommandAdapter
+from mission_planner.schema import MissionPlan, SchemaError
 
 # Only "rule_based" is wired in today -- no LLM vendor/SDK has been chosen yet (see
 # mission_planner/README.md, "Adding a real LLM provider"). Fail loudly on an
 # unsupported value instead of silently falling back, so a typo/misconfiguration in
 # deployment doesn't quietly downgrade the operator's command understanding.
 _SUPPORTED_LLM_PROVIDERS = ("rule_based",)
+
+# Which DroneCommandPort implementation receives executed plans. "mavros" is the
+# default and matches this file's original (pre-mission_planner) behavior exactly --
+# uav_mpc_launch.py sets no UAV_STACK, so it is completely unaffected by this. See
+# mission_planner/ros_bridge_px4_native.py for what "px4_native" actually supports today
+# (only NAV_TO_POINT -- the swarm stack arms/takes off on its own already).
+_SUPPORTED_UAV_STACKS = ("mavros", "px4_native")
 
 
 def _build_mission_planner() -> MissionPlanner:
@@ -44,19 +54,32 @@ class GCSServerNode(Node):
     def __init__(self):
         super().__init__('gcs_server_node')
 
-        # ROS 2 Subscriptions
-        self.create_subscription(PoseStamped, 'mavros/local_position/pose', self.pose_cb, 10)
-        self.create_subscription(State, 'mavros/state', self.state_cb, 10)
+        uav_stack = os.environ.get("UAV_STACK", "mavros")
+        if uav_stack not in _SUPPORTED_UAV_STACKS:
+            raise RuntimeError(
+                f"UAV_STACK={uav_stack!r} is not recognized. Supported values: {_SUPPORTED_UAV_STACKS}."
+            )
+
+        # ROS 2 Subscriptions (MAVROS telemetry topics don't exist on the PX4-native
+        # stack, so there's nothing useful to subscribe to there -- skip them rather
+        # than leaving permanently-unfulfilled subscriptions around).
+        if uav_stack == "mavros":
+            self.create_subscription(PoseStamped, 'mavros/local_position/pose', self.pose_cb, 10)
+            self.create_subscription(State, 'mavros/state', self.state_cb, 10)
         self.create_subscription(CompressedImage, 'uav/camera/image_compressed', self.image_cb, 10)
 
-        # ROS 2 Publishers
+        # ROS 2 Publishers -- only meaningful for the MAVROS stack (GCSNodeCommandAdapter
+        # publishes on these); Px4NativeCommandAdapter creates its own namespaced
+        # publishers instead (see mission_planner/ros_bridge_px4_native.py).
         self.mode_pub = self.create_publisher(String, 'uav/mission_mode', 10)
         self.waypoint_pub = self.create_publisher(PoseStamped, 'uav/gcs_waypoint', 10)
 
-        # ROS 2 Services
-        self.arming_cli = self.create_client(CommandBool, 'mavros/cmd/arming')
-        self.takeoff_cli = self.create_client(CommandTOL, 'mavros/cmd/takeoff')
-        self.setmode_cli = self.create_client(SetMode, 'mavros/set_mode')
+        # ROS 2 Services (MAVROS only -- the PX4-native stack arms/takes off on its own,
+        # see Px4NativeCommandAdapter.arm()/takeoff())
+        if uav_stack == "mavros":
+            self.arming_cli = self.create_client(CommandBool, 'mavros/cmd/arming')
+            self.takeoff_cli = self.create_client(CommandTOL, 'mavros/cmd/takeoff')
+            self.setmode_cli = self.create_client(SetMode, 'mavros/set_mode')
 
         # Telemetry Data
         self.telemetry = {
@@ -71,11 +94,18 @@ class GCSServerNode(Node):
         # Video Frame (latest)
         self.latest_frame = None
 
-        # AI Mission Commander: free-text (TR/EN) -> MissionPlan -> drone calls.
-        # See mission_planner/README.md for the full pipeline and SOLID rationale.
+        # AI Mission Commander: free-text (TR/EN) or map-clicked points -> MissionPlan ->
+        # drone calls. See mission_planner/README.md for the full pipeline and SOLID
+        # rationale. UAV_STACK (above) picks which DroneCommandPort implementation
+        # receives the executed plan.
         self.mission_planner = _build_mission_planner()
         self.plan_executor = PlanExecutor()
-        self.command_port = GCSNodeCommandAdapter(self)
+        if uav_stack == "px4_native":
+            target_ns = os.environ.get("UAV_TARGET_NS", "px4_1")
+            self.command_port = Px4NativeCommandAdapter(self, target_ns)
+            self.get_logger().info(f"UAV_STACK=px4_native, commanding namespace '{target_ns}'.")
+        else:
+            self.command_port = GCSNodeCommandAdapter(self)
 
         self.get_logger().info("GCS ROS2 Node Initialized.")
 
@@ -108,7 +138,27 @@ class GCSServerNode(Node):
                 "Komut anlaşılamadı, lütfen tekrar deneyin. / "
                 "Command not understood, please rephrase."
             )
+        return self._execute_plan_and_reply(plan)
 
+    def handle_waypoint_mission(self, points):
+        """Structured (non-text) mission input from the GCS web map's click-to-waypoint
+        UI -- a list of {"x": .., "y": .., "z": ..} local-frame points. Bypasses the
+        LLM/rule-based text pipeline entirely (see mission_planner/manual_plan.py); this
+        is the "manual control" path that stays available independent of whichever
+        LLMProvider handle_chat_command is using. Same synchronous / never-raises /
+        run-in-executor contract as handle_chat_command -- see that method's docstring.
+        """
+        try:
+            plan = manual_plan.build_plan_from_points(points)
+        except SchemaError as exc:
+            self.get_logger().warning(f"Waypoint mission could not be built: {exc}")
+            return f"Rota oluşturulamadı: {exc} / Could not build route: {exc}"
+        return self._execute_plan_and_reply(plan)
+
+    def _execute_plan_and_reply(self, plan: MissionPlan) -> str:
+        """Shared by handle_chat_command and handle_waypoint_mission: execute an
+        already-validated plan and compose the operator-facing reply, regardless of
+        which path produced the plan."""
         try:
             step_results = self.plan_executor.execute(plan, self.command_port)
         except (UnsupportedInstructionError, ExecutionError) as exc:
@@ -169,6 +219,7 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             data = await websocket.receive_text()
             msg = json.loads(data)
+            reply = None
             if msg.get("type") == "chat":
                 # handle_chat_command is synchronous and may eventually call out to a
                 # real LLM over the network -- run it on a worker thread so it never
@@ -182,7 +233,19 @@ async def websocket_endpoint(websocket: WebSocket):
                 except Exception:
                     ros_node.get_logger().exception("Unexpected error handling chat command")
                     reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
-                # Send back the reply
+            elif msg.get("type") == "waypoint_mission":
+                # Map-click-driven mission (manual control path) -- same non-blocking
+                # treatment as chat, same reply channel so the existing chat log
+                # doubles as the mission log for free.
+                try:
+                    loop = asyncio.get_running_loop()
+                    reply = await loop.run_in_executor(
+                        None, ros_node.handle_waypoint_mission, msg.get("points", [])
+                    )
+                except Exception:
+                    ros_node.get_logger().exception("Unexpected error handling waypoint mission")
+                    reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
+            if reply is not None:
                 await websocket.send_text(json.dumps({
                     "type": "chat_reply",
                     "text": reply
@@ -244,8 +307,19 @@ def main():
     ros_thread = threading.Thread(target=run_ros, daemon=True)
     ros_thread.start()
     
-    print("🚀 GCS Smart Server started at http://localhost:8000/static/index.html")
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # Bind to loopback by default: the /ws chat endpoint accepts arm/takeoff/kamikaze
+    # commands with zero authentication, so it must never be reachable directly from
+    # the public internet. Reach it from another machine via an SSH local port
+    # forward instead of opening this port -- e.g. from your workstation:
+    #   ssh -L 8000:127.0.0.1:8000 <user>@<server>
+    # then browse http://localhost:8000/static/index.html on your own machine.
+    # GCS_HOST only exists as an explicit opt-out for setups that put a real
+    # authenticating reverse proxy in front of this server -- do not set it to
+    # 0.0.0.0 to expose this port directly.
+    host = os.environ.get("GCS_HOST", "127.0.0.1")
+    port = int(os.environ.get("GCS_PORT", "8000"))
+    print(f"🚀 GCS Smart Server started at http://{host}:{port}/static/index.html")
+    uvicorn.run(app, host=host, port=port)
 
 if __name__ == '__main__':
     main()

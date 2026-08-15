@@ -35,6 +35,7 @@ class InstructionType(str, Enum):
     TAKEOFF = "TAKEOFF"
     LAND = "LAND"
     GOTO = "GOTO"
+    NAV_TO_POINT = "NAV_TO_POINT"
     SCAN = "SCAN"
     TRACK = "TRACK"
     KAMIKAZE = "KAMIKAZE"
@@ -54,6 +55,7 @@ IMPLEMENTED_TYPES: frozenset[InstructionType] = frozenset(
         InstructionType.TAKEOFF,
         InstructionType.LAND,
         InstructionType.GOTO,
+        InstructionType.NAV_TO_POINT,
         InstructionType.SCAN,
         InstructionType.TRACK,
         InstructionType.KAMIKAZE,
@@ -70,6 +72,10 @@ RESERVED_TYPES: frozenset[InstructionType] = frozenset(InstructionType) - IMPLEM
 # in config/mpc_params.yaml for the MPC stack).
 MAX_TAKEOFF_ALTITUDE_M = 100.0
 MAX_GOTO_DELTA_M = 500.0
+
+#: Sanity bound for NAV_TO_POINT's *absolute* local-frame coordinates (map-click-driven
+#: missions), as opposed to MAX_GOTO_DELTA_M which bounds a *relative* offset per command.
+MAX_ABS_COORD_M = 1000.0
 
 #: Altitude used for a TAKEOFF instruction when the operator's command doesn't name
 #: one explicitly (e.g. "kalkis yap" / "take off" with no number). Shared by
@@ -131,6 +137,16 @@ def _validate_goto(params: Mapping[str, Any]) -> None:
             raise SchemaError(f"GOTO params.{key} exceeds the {MAX_GOTO_DELTA_M}m sanity bound, got {value}")
 
 
+def _validate_nav_to_point(params: Mapping[str, Any]) -> None:
+    _require_exact_keys(InstructionType.NAV_TO_POINT, params, {"x_m", "y_m", "z_m"})
+    for key in ("x_m", "y_m", "z_m"):
+        value = _require_numeric(params, key)
+        if abs(value) > MAX_ABS_COORD_M:
+            raise SchemaError(
+                f"NAV_TO_POINT params.{key} exceeds the {MAX_ABS_COORD_M}m sanity bound, got {value}"
+            )
+
+
 def _validate_empty_params(instr_type: InstructionType) -> Callable[[Mapping[str, Any]], None]:
     def _validate(params: Mapping[str, Any]) -> None:
         _require_exact_keys(instr_type, params, set())
@@ -146,6 +162,7 @@ _PARAM_VALIDATORS: dict[InstructionType, Callable[[Mapping[str, Any]], None]] = 
     InstructionType.TAKEOFF: _validate_takeoff,
     InstructionType.LAND: _validate_empty_params(InstructionType.LAND),
     InstructionType.GOTO: _validate_goto,
+    InstructionType.NAV_TO_POINT: _validate_nav_to_point,
     InstructionType.SCAN: _validate_empty_params(InstructionType.SCAN),
     InstructionType.TRACK: _validate_empty_params(InstructionType.TRACK),
     InstructionType.KAMIKAZE: _validate_empty_params(InstructionType.KAMIKAZE),

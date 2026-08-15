@@ -1,44 +1,67 @@
 # mission_planner
 
-LLM-driven planning infrastructure behind the GCS web dashboard's "AI Mission
-Commander" chat panel. Turns a free-text operator command (Turkish or English) into a
-validated, ordered sequence of drone instructions and executes them.
+Planning infrastructure behind the GCS web dashboard: turns either a free-text operator
+command (Turkish or English, the "AI Mission Commander" chat panel) or a structured,
+map-clicked waypoint list (the "Haritadan Görev Ata" map tool) into a validated, ordered
+sequence of drone instructions and executes them. Manual (map) control and chat/LLM
+control are two independent ways to produce the same plan type -- neither is a special
+case of the other, and both are available regardless of which `LLMProvider` (or none) is
+configured.
 
 ```
-operator text
-     |
-     v
-LLMProvider.generate_plan_json(text)   -- llm_provider.py
-     |  (raw JSON text)
-     v
-MissionPlanner.build_plan(text)        -- planner.py
-     |  parses + validates via schema.parse_plan()
-     v
-MissionPlan (instructions + reply)     -- schema.py
-     |
-     v
-PlanExecutor.execute(plan, drone)      -- executor.py
-     |  dispatches each instruction to a registered handler
-     v
-DroneCommandPort                       -- executor.py (Protocol)
-     ^
-     | implemented by
-GCSNodeCommandAdapter                  -- ros_bridge.py (only file that knows GCSServerNode)
+operator text                          map-clicked points (gcs_web/app.js)
+     |                                      |
+     v                                      v
+LLMProvider.generate_plan_json(text)   build_plan_from_points(points)
+  -- llm_provider.py                     -- manual_plan.py (no LLM involved)
+     |  (raw JSON text)                     |
+     v                                      |
+MissionPlanner.build_plan(text)             |
+  -- planner.py                             |
+     |  parses + validates via schema.parse_plan()  <-- both paths converge here
+     v                                      v
+              MissionPlan (instructions + reply)     -- schema.py
+                           |
+                           v
+              PlanExecutor.execute(plan, drone)      -- executor.py
+                           |  dispatches each instruction to a registered handler
+                           v
+              DroneCommandPort                       -- executor.py (Protocol)
+                           ^
+                           | implemented by (one or the other, picked by UAV_STACK env var)
+              GCSNodeCommandAdapter                  -- ros_bridge.py (MAVROS stack)
+              Px4NativeCommandAdapter                -- ros_bridge_px4_native.py (PX4-native swarm stack)
 ```
 
-Every module except `ros_bridge.py` is free of `rclpy`/ROS imports, so the whole
-pipeline is unit-testable without ROS installed -- see `tests/` and the "Commands"
-section of the root `CLAUDE.md`.
+Every module except `ros_bridge.py`/`ros_bridge_px4_native.py` is free of `rclpy`/ROS
+imports, so the whole pipeline is unit-testable without ROS installed -- see `tests/` and
+the "Commands" section of the root `CLAUDE.md`. `fly_target.py`'s `select_fly_target()` is
+the one piece of `scripts/mpc_python_node.py` (the PX4-native control node) pulled out into
+this package for exactly that reason -- `mpc_python_node.py` itself imports `rclpy`/
+`px4_msgs` unconditionally, so nothing defined inside it could otherwise be unit tested.
+
+`GCSServerNode` picks which adapter to construct via the `UAV_STACK` env var (`"mavros"`,
+the default, or `"px4_native"` -- set by `swarm_launch.py`). `Px4NativeCommandAdapter` is
+deliberately narrower than `GCSNodeCommandAdapter` today: `NAV_TO_POINT` and `GOTO` (both
+absolute and relative, e.g. "10 metre ileri git") work -- `mpc_python_node.py` republishes
+its own position on `uav/local_position` for the adapter's `get_local_position()`, same
+NED->ENU convention as `uav/gcs_waypoint` -- but `TAKEOFF`/`LAND`/`arm` are logged no-ops
+(the swarm already arms/takes off on its own) and only one drone (`UAV_TARGET_NS`)
+receives commands. See that file's docstring and `ROADMAP.md` for what's still ahead.
 
 ## Why this shape (SOLID)
 
 - **SRP** -- each module does exactly one job: `schema.py` validates shape, `prompt.py`
   assembles prompt text, `llm_provider.py` turns text into JSON text, `planner.py`
-  orchestrates that + validation, `executor.py` turns a validated plan into drone
+  orchestrates that + validation, `manual_plan.py` turns already-structured points
+  (no text, no LLM) into a plan dict, `executor.py` turns a validated plan into drone
   calls. None of these know about each other's internals beyond the one function/type
   they consume.
 - **OCP** -- adding capability never means editing existing control flow:
   - A new command interpreter (a real LLM vendor) is a new `LLMProvider` subclass.
+  - A new *kind* of plan input (map clicks) is a new module (`manual_plan.py`) that
+    produces a plan dict and hands it to the existing `schema.parse_plan()` -- no
+    change to `planner.py`, `executor.py`, or the chat path.
   - A new drone capability (e.g. `DETECT_OBJECT`) is a new handler registered via
     `PlanExecutor.register()`, not a new branch inside `PlanExecutor.execute()`.
 - **LSP** -- every `LLMProvider` honors the identical `generate_plan_json(str) -> str`
@@ -77,7 +100,7 @@ other half-wired pieces (see `tensorrt_yolov8.py`'s postprocess stub, or
 
 | Status | Types | Behavior |
 |---|---|---|
-| Implemented | `TAKEOFF`, `LAND`, `GOTO`, `SCAN`, `TRACK`, `KAMIKAZE`, `CLARIFY` | `PlanExecutor` has a real handler; `CLARIFY` has no ROS effect, it just means "ask the operator to rephrase." |
+| Implemented | `TAKEOFF`, `LAND`, `GOTO`, `NAV_TO_POINT`, `SCAN`, `TRACK`, `KAMIKAZE`, `CLARIFY` | `PlanExecutor` has a real handler; `CLARIFY` has no ROS effect, it just means "ask the operator to rephrase." `GOTO` is a body-relative offset (chat, e.g. "10 metre ileri"); `NAV_TO_POINT` is an absolute local-frame point (map clicks, via `manual_plan.py`) -- a multi-point route is just several `NAV_TO_POINT` instructions in one plan. |
 | Reserved for later phases | `WAIT`, `RTL`, `DETECT_OBJECT`, `FOLLOW_OBJECT`, `AUTONOMOUS_NAV` | Schema-valid (a plan naming one of these parses fine) but `PlanExecutor.execute()` raises `UnsupportedInstructionError` -- deliberately not faked. |
 
 `SCAN`/`TRACK`/`KAMIKAZE`/`GOTO` map onto the `uav/mission_mode` values

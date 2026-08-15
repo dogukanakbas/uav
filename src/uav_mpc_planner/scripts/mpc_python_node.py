@@ -8,11 +8,16 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPo
 from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand, VehicleStatus, VehicleOdometry
 # Standard ROS Messages
 from geometry_msgs.msg import PoseStamped, Point
+from std_msgs.msg import String
 import numpy as np
 import time
 import math
 
 from mpc_solver import MPCSolver
+# Pure logic, deliberately kept out of this file (which imports rclpy/px4_msgs
+# unconditionally) so it stays unit-testable without ROS installed -- see
+# mission_planner/fly_target.py and mission_planner/tests/test_fly_target.py.
+from mission_planner.fly_target import select_fly_target
 
 class MpcPythonNode(Node):
     def __init__(self):
@@ -43,6 +48,27 @@ class MpcPythonNode(Node):
         # Subscribe to YOLO target detections
         self.target_subscriber = self.create_subscription(
             Point, 'yolo_target', self.target_callback, 10)
+
+        # External mission command channel (GCS chat / map-clicked waypoints, via
+        # mission_planner's Px4NativeCommandAdapter -- see select_fly_target() above).
+        # Same relative topic names the MAVROS stack uses; namespaced per-drone here by
+        # swarm_launch.py's PushRosNamespace, same as target_subscriber above. Entirely
+        # optional -- if nothing is ever published here, this node behaves exactly as
+        # before (its own built-in demo mission).
+        self.mission_mode_subscriber = self.create_subscription(
+            String, 'uav/mission_mode', self.mission_mode_callback, 10)
+        self.gcs_waypoint_subscriber = self.create_subscription(
+            PoseStamped, 'uav/gcs_waypoint', self.gcs_waypoint_callback, 10)
+        self.mission_mode = None
+        self.gcs_waypoint_ned = None
+        self.gcs_waypoint_time = None
+
+        # Publishes this drone's current position for Px4NativeCommandAdapter's
+        # get_local_position() (needed for relative GOTO commands, e.g. "10 metre ileri
+        # git") -- same relative topic name / namespacing as the subscriptions above,
+        # and same NED->ENU convention as gcs_waypoint_callback (mirrored, not reused,
+        # since this direction negates z on the way *out*).
+        self.local_position_pub = self.create_publisher(PoseStamped, 'uav/local_position', 10)
 
         # Initialize MPC Solver
         self.mpc = MPCSolver(dt=0.1, N=15)
@@ -85,10 +111,35 @@ class MpcPythonNode(Node):
         self.current_vel[1] = msg.velocity[1]
         self.current_vel[2] = msg.velocity[2]
 
+        # Republish position in the ENU-style convention uav/gcs_waypoint already uses
+        # (+z = up, matches mavros/local_position/pose) so Px4NativeCommandAdapter can
+        # compute relative GOTO offsets without knowing this node speaks NED internally.
+        position_msg = PoseStamped()
+        position_msg.header.stamp = self.get_clock().now().to_msg()
+        position_msg.header.frame_id = "map"
+        position_msg.pose.position.x = float(self.current_pos[0])
+        position_msg.pose.position.y = float(self.current_pos[1])
+        position_msg.pose.position.z = -float(self.current_pos[2])
+        self.local_position_pub.publish(position_msg)
+
     def target_callback(self, msg):
         # Dynamically update obstacle or target based on vision
         # For this example, let's treat it as an obstacle we detected
         self.obstacle_pos = np.array([msg.x, msg.y, msg.z])
+
+    def mission_mode_callback(self, msg):
+        self.mission_mode = msg.data.upper()
+
+    def gcs_waypoint_callback(self, msg):
+        # uav/gcs_waypoint is ENU-style on the MAVROS side (+z = up, matches
+        # mavros/local_position/pose) -- this node's own current_pos/target_pos are NED
+        # (+z = down, see self.takeoff_alt = -5.0), so z must be negated on the way in.
+        self.gcs_waypoint_ned = np.array([
+            msg.pose.position.x,
+            msg.pose.position.y,
+            -msg.pose.position.z,
+        ])
+        self.gcs_waypoint_time = time.time()
 
     def arm(self):
         self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=1.0)
@@ -175,6 +226,16 @@ class MpcPythonNode(Node):
                 self.get_logger().info("Mission Phase: FLY TO TARGET")
 
         elif self.mission_state == "FLY":
+            # Re-evaluate the target every tick (not just once at the TAKEOFF->FLY
+            # transition) so a NAV_TO_POINT command arriving mid-flight redirects
+            # immediately -- falls back to the original hardcoded demo target when no
+            # fresh external command has been received. See select_fly_target() above.
+            default_target = np.array([20.0, 20.0, self.takeoff_alt])
+            self.target_pos = select_fly_target(
+                self.mission_mode, self.gcs_waypoint_ned, self.gcs_waypoint_time,
+                default_target, time.time(),
+            )
+
             # Check if reached target
             dist = np.linalg.norm(self.current_pos[0:2] - self.target_pos[0:2])
             if dist < 1.0:
