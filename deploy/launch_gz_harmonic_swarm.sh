@@ -1,6 +1,21 @@
 #!/bin/bash
 echo "🚀 Başlatılıyor: Sürü İHA (Swarm) Simülasyonu (Yeni Nesil Gazebo Harmonic)"
 
+# Headless by default: PX4's own init script (px4-rc.gzsim) only starts the Gazebo
+# GUI client ("gz sim -g") when $HEADLESS is unset -- and that GUI is a full 3D
+# renderer that costs a real CPU core + several hundred MB RAM for a window nobody
+# is watching most of the time. Drone camera feed / telemetry / control already come
+# through the GCS web dashboard (gcs_server_node.py), not this window.
+#
+# To see the actual Gazebo 3D view occasionally instead of leaving it running
+# permanently:
+#   - one-off: `SHOW_GUI=1 ./launch_gz_harmonic_swarm.sh` (needs a display, e.g. XRDP), or
+#   - attach to an already-running headless sim without restarting anything:
+#     `ssh -X <server>` then run `gz sim -g` (connects over Gazebo Transport).
+if [ "${SHOW_GUI:-0}" != "1" ]; then
+    export HEADLESS=1
+fi
+
 PX4_DIR=~/PX4-Autopilot
 
 if [ ! -d "$PX4_DIR" ]; then

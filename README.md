@@ -2,7 +2,7 @@
 
 ROS 2 (Humble) based autonomous drone control project: a custom NMPC trajectory planner (CasADi/IPOPT), YOLOv8-based vision target detection, an EKF tracker, and a web GCS (Ground Control Station) with a Turkish natural-language chat interface — simulated on PX4 SITL + Gazebo, including a 4-drone swarm setup.
 
-> For a detailed architecture breakdown, build/run commands, and known rough edges, see [CLAUDE.md](CLAUDE.md).
+> For a detailed architecture breakdown, build/run commands, and known rough edges, see [CLAUDE.md](CLAUDE.md). For current status and next steps, see [ROADMAP.md](ROADMAP.md).
 
 ## Repository layout
 

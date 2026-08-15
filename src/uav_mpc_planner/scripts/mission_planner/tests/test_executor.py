@@ -37,6 +37,9 @@ class _FakeDrone:
     def goto_relative(self, dx_m, dy_m, dz_m):
         self._record("goto_relative", dx_m, dy_m, dz_m)
 
+    def goto_absolute(self, x_m, y_m, z_m):
+        self._record("goto_absolute", x_m, y_m, z_m)
+
 
 def _plan(*instructions: Instruction) -> MissionPlan:
     return MissionPlan(instructions=tuple(instructions), reply="test plan")
@@ -58,6 +61,27 @@ class PlanExecutorTests(unittest.TestCase):
         )
         self.assertEqual(drone.calls[1], ("takeoff", (5.0,)))
         self.assertEqual(drone.calls[-1], ("goto_relative", (10.0, 0.0, 0.0)))
+
+    def test_nav_to_point_calls_goto_absolute_not_relative(self):
+        # The key behavioral difference from GOTO: the exact given coordinates are
+        # passed through unchanged, never added to the drone's current position.
+        drone = _FakeDrone()
+        plan = _plan(Instruction(InstructionType.NAV_TO_POINT, {"x_m": 12.5, "y_m": -3.0, "z_m": 5.0}))
+        PlanExecutor().execute(plan, drone)
+
+        self.assertIn(("goto_absolute", (12.5, -3.0, 5.0)), drone.calls)
+        self.assertNotIn("goto_relative", [name for name, _ in drone.calls])
+
+    def test_multi_point_route_calls_goto_absolute_in_order(self):
+        drone = _FakeDrone()
+        plan = _plan(
+            Instruction(InstructionType.NAV_TO_POINT, {"x_m": 1.0, "y_m": 0.0, "z_m": 5.0}),
+            Instruction(InstructionType.NAV_TO_POINT, {"x_m": 2.0, "y_m": 0.0, "z_m": 5.0}),
+        )
+        PlanExecutor().execute(plan, drone)
+
+        goto_calls = [args for name, args in drone.calls if name == "goto_absolute"]
+        self.assertEqual(goto_calls, [(1.0, 0.0, 5.0), (2.0, 0.0, 5.0)])
 
     def test_land_calls_set_flight_mode_auto_land(self):
         drone = _FakeDrone()

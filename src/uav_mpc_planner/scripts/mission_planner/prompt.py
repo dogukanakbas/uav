@@ -15,7 +15,14 @@ implementation is expected to reuse -- see ``README.md``, "Adding a real LLM pro
 """
 from __future__ import annotations
 
-from .schema import MAX_GOTO_DELTA_M, MAX_TAKEOFF_ALTITUDE_M, IMPLEMENTED_TYPES, InstructionType, RESERVED_TYPES
+from .schema import (
+    IMPLEMENTED_TYPES,
+    MAX_ABS_COORD_M,
+    MAX_GOTO_DELTA_M,
+    MAX_TAKEOFF_ALTITUDE_M,
+    RESERVED_TYPES,
+    InstructionType,
+)
 
 #: Human-readable param schema per implemented instruction type, used only to render
 #: the prompt -- not consulted by schema.py's actual validation, which is the source
@@ -27,6 +34,12 @@ _IMPLEMENTED_PARAM_DOCS: dict[InstructionType, str] = {
         '{"dx_m": number, "dy_m": number, "dz_m": number} '
         f"(all three keys required, each within +/-{MAX_GOTO_DELTA_M}m; "
         "+dx = forward, +dy = left, +dz = up, relative to the drone's current position)"
+    ),
+    InstructionType.NAV_TO_POINT: (
+        '{"x_m": number, "y_m": number, "z_m": number} '
+        f"(all three keys required, each within +/-{MAX_ABS_COORD_M}m; "
+        "an absolute local-frame point, e.g. from a map click -- not relative to the "
+        "drone's current position, unlike GOTO)"
     ),
     InstructionType.SCAN: "{}",
     InstructionType.TRACK: "{}",

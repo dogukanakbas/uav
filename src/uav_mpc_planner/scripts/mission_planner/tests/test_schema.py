@@ -42,6 +42,34 @@ class ParsePlanValidTests(unittest.TestCase):
             [InstructionType.TAKEOFF, InstructionType.GOTO],
         )
 
+    def test_valid_nav_to_point_plan_parses(self):
+        plan = parse_plan(
+            {
+                "instructions": [
+                    {"type": "NAV_TO_POINT", "params": {"x_m": 12.5, "y_m": -3.0, "z_m": 5.0}}
+                ],
+                "reply": "Rota planlandı.",
+            }
+        )
+        self.assertEqual(plan.instructions[0].type, InstructionType.NAV_TO_POINT)
+        self.assertEqual(plan.instructions[0].params, {"x_m": 12.5, "y_m": -3.0, "z_m": 5.0})
+
+    def test_multi_point_route_preserves_order(self):
+        plan = parse_plan(
+            {
+                "instructions": [
+                    {"type": "NAV_TO_POINT", "params": {"x_m": 1.0, "y_m": 0.0, "z_m": 5.0}},
+                    {"type": "NAV_TO_POINT", "params": {"x_m": 2.0, "y_m": 0.0, "z_m": 5.0}},
+                    {"type": "NAV_TO_POINT", "params": {"x_m": 3.0, "y_m": 0.0, "z_m": 5.0}},
+                ],
+                "reply": "3 noktalı rota planlandı.",
+            }
+        )
+        self.assertEqual(
+            [i.params["x_m"] for i in plan.instructions],
+            [1.0, 2.0, 3.0],
+        )
+
     def test_reserved_type_is_schema_valid(self):
         # The schema layer doesn't know "not yet implemented" -- that's the
         # executor's concern, not validation's.
@@ -75,6 +103,31 @@ class ParsePlanRejectionTests(unittest.TestCase):
             parse_plan(
                 {
                     "instructions": [{"type": "GOTO", "params": {"dx_m": 1.0, "dy_m": 1.0}}],
+                    "reply": "no",
+                }
+            )
+
+    def test_nav_to_point_missing_z_key_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {"type": "NAV_TO_POINT", "params": {"x_m": 1.0, "y_m": 1.0}}
+                    ],
+                    "reply": "no",
+                }
+            )
+
+    def test_nav_to_point_over_max_abs_coord_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {
+                            "type": "NAV_TO_POINT",
+                            "params": {"x_m": 9999.0, "y_m": 0.0, "z_m": 5.0},
+                        }
+                    ],
                     "reply": "no",
                 }
             )

@@ -56,6 +56,10 @@ class DroneCommandPort(Protocol):
     def goto_relative(self, dx_m: float, dy_m: float, dz_m: float) -> None:
         """Command a body-relative waypoint offset from the drone's current position."""
 
+    def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
+        """Command an absolute local-frame waypoint (e.g. from a map click), unlike
+        goto_relative this is not added to the drone's current position."""
+
 
 InstructionHandler = Callable[[DroneCommandPort, Mapping[str, Any]], str]
 
@@ -92,6 +96,14 @@ def _handle_goto(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
     return f"GOTO: moving by (dx={dx_m:.1f}, dy={dy_m:.1f}, dz={dz_m:.1f})m."
 
 
+def _handle_nav_to_point(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    x_m, y_m, z_m = float(params["x_m"]), float(params["y_m"]), float(params["z_m"])
+    drone.set_mission_mode("GOTO")
+    drone.set_flight_mode("OFFBOARD")
+    drone.goto_absolute(x_m, y_m, z_m)
+    return f"NAV_TO_POINT: navigating to ({x_m:.1f}, {y_m:.1f}, {z_m:.1f})."
+
+
 def _handle_scan(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
     drone.set_mission_mode("SCAN")
     drone.set_flight_mode("OFFBOARD")
@@ -119,6 +131,7 @@ _DEFAULT_HANDLERS: dict[InstructionType, InstructionHandler] = {
     InstructionType.TAKEOFF: _handle_takeoff,
     InstructionType.LAND: _handle_land,
     InstructionType.GOTO: _handle_goto,
+    InstructionType.NAV_TO_POINT: _handle_nav_to_point,
     InstructionType.SCAN: _handle_scan,
     InstructionType.TRACK: _handle_track,
     InstructionType.KAMIKAZE: _handle_kamikaze,

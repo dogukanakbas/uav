@@ -57,7 +57,7 @@ ros2 launch uav_mpc_planner swarm_launch.py
 ```
 `deploy/launch_gazebo_classic_swarm.sh` is the older Gazebo Classic equivalent (`sitl_multiple_run.sh -m iris_depth_camera -n 4`); prefer the Harmonic script for new work.
 
-GCS web dashboard: started as part of the launch files above via `gcs_server_node.py` (FastAPI/uvicorn), served at `http://localhost:8000/static/index.html`.
+GCS web dashboard: started as part of the launch files above via `gcs_server_node.py` (FastAPI/uvicorn), served at `http://localhost:8000/static/index.html`. **Binds to `127.0.0.1` by default, on purpose** — the `/ws` chat endpoint accepts arm/takeoff/kamikaze commands with zero authentication, so it must never be directly reachable from the public internet (a provisioned server previously ran this bound to `0.0.0.0` and was found publicly reachable + being probed by internet scanners). To reach it from another machine, use an SSH local port forward instead of opening the port: `ssh -L 8000:127.0.0.1:8000 <user>@<server>`, then browse `http://localhost:8000/static/index.html` locally. `GCS_HOST`/`GCS_PORT` env vars exist only for setups that put a real authenticating reverse proxy in front of this server — never set `GCS_HOST=0.0.0.0` on a box with a public IP.
 
 ## Environment provisioning
 
@@ -85,7 +85,7 @@ There are **two independent flight-control stacks** in this package that must no
 
 ### 2. PX4-native swarm stack (`swarm_launch.py`)
 - `scripts/mpc_python_node.py` talks directly to PX4 over **uXRCE-DDS** (`fmu/in/*`, `fmu/out/*` topics, `px4_msgs`) — no MAVROS involved. Each instance runs under a `px4_N` namespace (matches `UXRCE_DDS_NS` set per-instance in `deploy/launch_gz_harmonic_swarm.sh`) and parses its own drone ID from that namespace.
-- Runs its **own internal mission state machine** (`INIT → TAKEOFF → FLY → RETURN → LAND`) independent of the GCS mode string — it does not currently consume `uav/mission_mode`/GOTO waypoints the way the MAVROS stack does.
+- Runs its **own internal mission state machine** (`INIT → TAKEOFF → FLY → RETURN → LAND`) — arming/takeoff/return/land are entirely self-directed, not driven by the GCS. It does now (narrowly) listen for external mission commands during the `FLY` state only: `uav/mission_mode`/`uav/gcs_waypoint` (same relative topic names/namespacing as `yolo_target`), consumed via the pure `mission_planner/fly_target.select_fly_target()` helper, fed by `mission_planner/ros_bridge_px4_native.py`'s `Px4NativeCommandAdapter` when `gcs_server_node.py` is started with `UAV_STACK=px4_native` (set by `swarm_launch.py`). Only `NAV_TO_POINT` does anything real through that channel today — see `mission_planner/README.md` and `ROADMAP.md` for what's still unimplemented (`GOTO`/relative moves, multi-drone targeting, and this hasn't been verified against a real running drone yet).
 - `swarm_launch.py` starts one shared `MicroXRCEAgent` (UDP 8888) and one shared `gcs_server_node`, then per-drone: a `ros_gz_bridge` image bridge + `webcam_yolo_node.py` + `mpc_python_node.py`, all pushed under the `px4_N` namespace.
 
 ### LLM mission planner (`scripts/mission_planner/`)
