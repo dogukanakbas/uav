@@ -42,10 +42,12 @@ this package for exactly that reason -- `mpc_python_node.py` itself imports `rcl
 
 `GCSServerNode` picks which adapter to construct via the `UAV_STACK` env var (`"mavros"`,
 the default, or `"px4_native"` -- set by `swarm_launch.py`). `Px4NativeCommandAdapter` is
-deliberately narrower than `GCSNodeCommandAdapter` today: only `NAV_TO_POINT` does
-anything real (the swarm already arms/takes off on its own; `TAKEOFF`/`LAND`/`arm` are
-logged no-ops there, not silently broken) and only one drone (`UAV_TARGET_NS`) receives
-commands. See that file's docstring and `ROADMAP.md` for what's still ahead.
+deliberately narrower than `GCSNodeCommandAdapter` today: `NAV_TO_POINT` and `GOTO` (both
+absolute and relative, e.g. "10 metre ileri git") work -- `mpc_python_node.py` republishes
+its own position on `uav/local_position` for the adapter's `get_local_position()`, same
+NED->ENU convention as `uav/gcs_waypoint` -- but `TAKEOFF`/`LAND`/`arm` are logged no-ops
+(the swarm already arms/takes off on its own) and only one drone (`UAV_TARGET_NS`)
+receives commands. See that file's docstring and `ROADMAP.md` for what's still ahead.
 
 ## Why this shape (SOLID)
 

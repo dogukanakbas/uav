@@ -69,11 +69,13 @@ autonomous navigation without reworking the planner (see `mission_planner/README
       `mission_planner/ros_bridge_px4_native.py` (`Px4NativeCommandAdapter`) is the
       `DroneCommandPort` for this stack, selected via `UAV_STACK=px4_native` (env, set by
       `swarm_launch.py`; `uav_mpc_launch.py`/MAVROS default is unaffected).
-      **Deliberately narrow scope**: only `NAV_TO_POINT` does anything real here — the
-      swarm already arms/takes off on its own, so `TAKEOFF`/`LAND`/`arm` are logged no-ops,
-      not silently-broken; `GOTO` (relative) isn't supported yet (needs a current-position
-      source `gcs_server_node.py` doesn't have for this stack); only one drone
-      (`UAV_TARGET_NS`, default `px4_1`) receives commands, no multi-drone selection yet.
+      `NAV_TO_POINT` **and** `GOTO` (relative, e.g. "10 metre ileri git") both work now:
+      `mpc_python_node.py` also republishes its own position (`uav/local_position`,
+      NED->ENU converted, purely additive again) so `Px4NativeCommandAdapter.
+      get_local_position()` has a real source instead of a placeholder. **Deliberately
+      still narrow**: the swarm already arms/takes off on its own, so `TAKEOFF`/`LAND`/
+      `arm` stay logged no-ops, not silently-broken; only one drone (`UAV_TARGET_NS`,
+      default `px4_1`) receives commands, no multi-drone selection yet.
       **Not yet verified against a real running drone** — built and unit-tested locally,
       the Ubuntu server was out of scope this pass; see "Not done yet" below.
 
@@ -85,8 +87,8 @@ autonomous navigation without reworking the planner (see `mission_planner/README
    shared server + teammate coordination (see "Team / environment context" above): sync this
    code over, send a `NAV_TO_POINT` from the map, tail `mpc_python_node.py`'s log for the
    target it picked, confirm the drone's odometry actually moves toward it. Then widen scope:
-   `GOTO` (relative) support, multi-drone target selection, `TAKEOFF`/`LAND` equivalents if
-   still wanted once the teammate's autonomy work has landed.
+   multi-drone target selection, `TAKEOFF`/`LAND` equivalents if still wanted once the
+   teammate's autonomy work has landed.
 3. **Reserved instruction types** (`DETECT_OBJECT`, `FOLLOW_OBJECT`, `AUTONOMOUS_NAV` —
    schema-ready, executor currently raises `UnsupportedInstructionError`): implement real
    handlers once the PX4-native autonomy work lands, reusing `yolo_target_tracker.py`'s

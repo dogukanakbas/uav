@@ -11,11 +11,12 @@ target namespace string.
 Like `ros_bridge.py`, this file needs real ROS message types importable and is therefore
 excluded from the rclpy-free unit test suite -- see `mission_planner/README.md`.
 
-Scope today (see ROADMAP.md / the plan this was built from): only `NAV_TO_POINT` does
-anything real on this stack. `mpc_python_node.py` already arms and takes off on its own,
-unprompted -- unlike the MAVROS stack, nobody needs to send it TAKEOFF/LAND/arm commands,
-so those become clearly-logged no-ops here rather than pretending to support something
-that isn't wired up. Extending them is future work (ROADMAP.md), not a silent limitation.
+Scope today (see ROADMAP.md / the plan this was built from): `NAV_TO_POINT` and `GOTO`
+(both absolute and relative movement) work. `mpc_python_node.py` already arms and takes
+off on its own, unprompted -- unlike the MAVROS stack, nobody needs to send it
+TAKEOFF/LAND/arm commands, so those stay clearly-logged no-ops here rather than
+pretending to support something that isn't wired up. Extending them is future work
+(ROADMAP.md), not a silent limitation.
 """
 from __future__ import annotations
 
@@ -46,17 +47,24 @@ class Px4NativeCommandAdapter:
         self._target_namespace = target_namespace
         self._mode_pub = node.create_publisher(String, f"/{target_namespace}/uav/mission_mode", 10)
         self._waypoint_pub = node.create_publisher(PoseStamped, f"/{target_namespace}/uav/gcs_waypoint", 10)
+        self._last_position: tuple[float, float, float] | None = None
+        node.create_subscription(
+            PoseStamped, f"/{target_namespace}/uav/local_position", self._local_position_callback, 10
+        )
+
+    def _local_position_callback(self, msg: PoseStamped) -> None:
+        self._last_position = (msg.pose.position.x, msg.pose.position.y, msg.pose.position.z)
 
     def get_local_position(self) -> tuple[float, float, float]:
-        # Not available from gcs_server_node for this stack yet (it only subscribes to
-        # MAVROS telemetry topics) -- harmless because only NAV_TO_POINT (absolute, does
-        # not need the current position) is registered as meaningful here; see
-        # mission_planner/README.md's scope note for this adapter.
-        self._node.get_logger().warning(
-            f"Px4NativeCommandAdapter.get_local_position() has no data source for "
-            f"'{self._target_namespace}' yet -- returning (0, 0, 0)."
-        )
-        return (0.0, 0.0, 0.0)
+        if self._last_position is None:
+            self._node.get_logger().warning(
+                f"Px4NativeCommandAdapter: no uav/local_position received yet for "
+                f"'{self._target_namespace}' -- returning (0, 0, 0). A relative GOTO sent "
+                "right now would be computed from this fallback, not the drone's real "
+                "position; wait for telemetry before commanding one."
+            )
+            return (0.0, 0.0, 0.0)
+        return self._last_position
 
     def arm(self, value: bool) -> None:
         self._node.get_logger().info(
@@ -84,17 +92,17 @@ class Px4NativeCommandAdapter:
         self._mode_pub.publish(msg)
 
     def goto_relative(self, dx_m: float, dy_m: float, dz_m: float) -> None:
-        raise NotImplementedError(
-            "GOTO (relative) is not supported on the PX4-native stack yet -- it needs "
-            "the drone's current position, which this adapter has no source for. Use "
-            "NAV_TO_POINT (absolute, e.g. from the map) instead."
-        )
+        x, y, z = self.get_local_position()
+        self._publish_waypoint(x + dx_m, y + dy_m, z + dz_m)
 
     def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
+        self._publish_waypoint(x_m, y_m, z_m)
+
+    def _publish_waypoint(self, x: float, y: float, z: float) -> None:
         waypoint = PoseStamped()
         waypoint.header.stamp = self._node.get_clock().now().to_msg()
         waypoint.header.frame_id = "map"
-        waypoint.pose.position.x = x_m
-        waypoint.pose.position.y = y_m
-        waypoint.pose.position.z = z_m
+        waypoint.pose.position.x = x
+        waypoint.pose.position.y = y
+        waypoint.pose.position.z = z
         self._waypoint_pub.publish(waypoint)

@@ -63,6 +63,13 @@ class MpcPythonNode(Node):
         self.gcs_waypoint_ned = None
         self.gcs_waypoint_time = None
 
+        # Publishes this drone's current position for Px4NativeCommandAdapter's
+        # get_local_position() (needed for relative GOTO commands, e.g. "10 metre ileri
+        # git") -- same relative topic name / namespacing as the subscriptions above,
+        # and same NED->ENU convention as gcs_waypoint_callback (mirrored, not reused,
+        # since this direction negates z on the way *out*).
+        self.local_position_pub = self.create_publisher(PoseStamped, 'uav/local_position', 10)
+
         # Initialize MPC Solver
         self.mpc = MPCSolver(dt=0.1, N=15)
         
@@ -103,6 +110,17 @@ class MpcPythonNode(Node):
         self.current_vel[0] = msg.velocity[0]
         self.current_vel[1] = msg.velocity[1]
         self.current_vel[2] = msg.velocity[2]
+
+        # Republish position in the ENU-style convention uav/gcs_waypoint already uses
+        # (+z = up, matches mavros/local_position/pose) so Px4NativeCommandAdapter can
+        # compute relative GOTO offsets without knowing this node speaks NED internally.
+        position_msg = PoseStamped()
+        position_msg.header.stamp = self.get_clock().now().to_msg()
+        position_msg.header.frame_id = "map"
+        position_msg.pose.position.x = float(self.current_pos[0])
+        position_msg.pose.position.y = float(self.current_pos[1])
+        position_msg.pose.position.z = -float(self.current_pos[2])
+        self.local_position_pub.publish(position_msg)
 
     def target_callback(self, msg):
         # Dynamically update obstacle or target based on vision
