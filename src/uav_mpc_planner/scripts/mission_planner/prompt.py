@@ -42,8 +42,14 @@ _IMPLEMENTED_PARAM_DOCS: dict[InstructionType, str] = {
         "drone's current position, unlike GOTO)"
     ),
     InstructionType.SCAN: "{}",
+    InstructionType.SCAN_AREA: (
+        '{"vertices": [{"x_m": number, "y_m": number}, ...], "altitude_m": number} '
+        "(at least 3 vertices -- a polygon; scans that area while watching for a "
+        "DETECT_OBJECT target, if one is also planned)"
+    ),
     InstructionType.TRACK: "{}",
     InstructionType.KAMIKAZE: "{}",
+    InstructionType.DETECT_OBJECT: '{"target_class": string} (e.g. "person" -- what to look for while scanning)',
     InstructionType.CLARIFY: "{}  (use this when the command is not understood; put the question in `reply`)",
 }
 

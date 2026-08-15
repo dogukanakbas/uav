@@ -11,18 +11,21 @@ target namespace string.
 Like `ros_bridge.py`, this file needs real ROS message types importable and is therefore
 excluded from the rclpy-free unit test suite -- see `mission_planner/README.md`.
 
-Scope today (see ROADMAP.md / the plan this was built from): `NAV_TO_POINT` and `GOTO`
-(both absolute and relative movement) work. `mpc_python_node.py` already arms and takes
-off on its own, unprompted -- unlike the MAVROS stack, nobody needs to send it
+Scope today (see ROADMAP.md / the plan this was built from): `NAV_TO_POINT`, `GOTO` (both
+absolute and relative movement), and `DETECT_OBJECT` (real vision config, forwarded to
+`webcam_yolo_node.py` via `yolo_target_tracker.py`) work. `SCAN_AREA`'s area bounds are
+transmitted for real but not yet flown by anything on this stack -- same honest
+"transmitted, not executed" note as `ros_bridge.py`. `mpc_python_node.py` already arms and
+takes off on its own, unprompted -- unlike the MAVROS stack, nobody needs to send it
 TAKEOFF/LAND/arm commands, so those stay clearly-logged no-ops here rather than
 pretending to support something that isn't wired up. Extending them is future work
 (ROADMAP.md), not a silent limitation.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from std_msgs.msg import String
 
 if TYPE_CHECKING:
@@ -47,6 +50,10 @@ class Px4NativeCommandAdapter:
         self._target_namespace = target_namespace
         self._mode_pub = node.create_publisher(String, f"/{target_namespace}/uav/mission_mode", 10)
         self._waypoint_pub = node.create_publisher(PoseStamped, f"/{target_namespace}/uav/gcs_waypoint", 10)
+        self._detect_target_class_pub = node.create_publisher(
+            String, f"/{target_namespace}/uav/detect_target_class", 10
+        )
+        self._scan_area_pub = node.create_publisher(PolygonStamped, f"/{target_namespace}/uav/scan_area", 10)
         self._last_position: tuple[float, float, float] | None = None
         node.create_subscription(
             PoseStamped, f"/{target_namespace}/uav/local_position", self._local_position_callback, 10
@@ -97,6 +104,20 @@ class Px4NativeCommandAdapter:
 
     def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
         self._publish_waypoint(x_m, y_m, z_m)
+
+    def start_detection(self, target_class: str) -> None:
+        msg = String()
+        msg.data = target_class
+        self._detect_target_class_pub.publish(msg)
+
+    def scan_area(self, vertices: Sequence[tuple[float, float]], altitude_m: float) -> None:
+        polygon = PolygonStamped()
+        polygon.header.stamp = self._node.get_clock().now().to_msg()
+        polygon.header.frame_id = "map"
+        polygon.polygon.points = [
+            Point32(x=float(x), y=float(y), z=float(altitude_m)) for x, y in vertices
+        ]
+        self._scan_area_pub.publish(polygon)
 
     def _publish_waypoint(self, x: float, y: float, z: float) -> None:
         waypoint = PoseStamped()

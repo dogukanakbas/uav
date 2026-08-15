@@ -14,9 +14,9 @@ real ROS messages).
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from std_msgs.msg import String
 
 if TYPE_CHECKING:
@@ -43,6 +43,11 @@ class GCSNodeCommandAdapter:
 
     def __init__(self, node: "GCSServerNode") -> None:
         self._node = node
+        # Self-created (not pre-existing attributes on GCSServerNode like mode_pub/
+        # waypoint_pub) -- newer capabilities own their publishers directly, same
+        # pattern Px4NativeCommandAdapter already uses.
+        self._detect_target_class_pub = node.create_publisher(String, "uav/detect_target_class", 10)
+        self._scan_area_pub = node.create_publisher(PolygonStamped, "uav/scan_area", 10)
 
     def get_local_position(self) -> tuple[float, float, float]:
         telemetry = self._node.telemetry
@@ -69,6 +74,20 @@ class GCSNodeCommandAdapter:
 
     def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
         self._publish_waypoint(x_m, y_m, z_m)
+
+    def start_detection(self, target_class: str) -> None:
+        msg = String()
+        msg.data = target_class
+        self._detect_target_class_pub.publish(msg)
+
+    def scan_area(self, vertices: Sequence[tuple[float, float]], altitude_m: float) -> None:
+        polygon = PolygonStamped()
+        polygon.header.stamp = self._node.get_clock().now().to_msg()
+        polygon.header.frame_id = "map"
+        polygon.polygon.points = [
+            Point32(x=float(x), y=float(y), z=float(altitude_m)) for x, y in vertices
+        ]
+        self._scan_area_pub.publish(polygon)
 
     def _publish_waypoint(self, x: float, y: float, z: float) -> None:
         waypoint = PoseStamped()

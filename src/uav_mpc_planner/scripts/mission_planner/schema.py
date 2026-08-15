@@ -37,14 +37,21 @@ class InstructionType(str, Enum):
     GOTO = "GOTO"
     NAV_TO_POINT = "NAV_TO_POINT"
     SCAN = "SCAN"
+    SCAN_AREA = "SCAN_AREA"
     TRACK = "TRACK"
     KAMIKAZE = "KAMIKAZE"
+    DETECT_OBJECT = "DETECT_OBJECT"
     CLARIFY = "CLARIFY"  # pseudo-instruction: no ROS effect, `reply` asks the operator to rephrase
 
     # --- Reserved for later phases: schema-valid, executor raises UnsupportedInstructionError ---
     WAIT = "WAIT"
     RTL = "RTL"
-    DETECT_OBJECT = "DETECT_OBJECT"
+    # Intended future params (not enforced yet, no validator below): {"target_class": str,
+    # "area_vertices": [{"x_m": float, "y_m": float}, ...]} -- "follow this class, but never
+    # outside this area." Documented now so Phase A's DETECT_OBJECT/SCAN_AREA plumbing has a
+    # contract to build against without another schema redesign; not implemented because the
+    # actual pursuit/geofence-enforcement flight behavior is flight-control work (see
+    # ROADMAP.md, "Team boundary").
     FOLLOW_OBJECT = "FOLLOW_OBJECT"
     AUTONOMOUS_NAV = "AUTONOMOUS_NAV"
 
@@ -57,8 +64,10 @@ IMPLEMENTED_TYPES: frozenset[InstructionType] = frozenset(
         InstructionType.GOTO,
         InstructionType.NAV_TO_POINT,
         InstructionType.SCAN,
+        InstructionType.SCAN_AREA,
         InstructionType.TRACK,
         InstructionType.KAMIKAZE,
+        InstructionType.DETECT_OBJECT,
         InstructionType.CLARIFY,
     }
 )
@@ -76,6 +85,9 @@ MAX_GOTO_DELTA_M = 500.0
 #: Sanity bound for NAV_TO_POINT's *absolute* local-frame coordinates (map-click-driven
 #: missions), as opposed to MAX_GOTO_DELTA_M which bounds a *relative* offset per command.
 MAX_ABS_COORD_M = 1000.0
+
+#: SCAN_AREA needs at least a triangle -- fewer points isn't an area.
+MIN_SCAN_AREA_VERTICES = 3
 
 #: Altitude used for a TAKEOFF instruction when the operator's command doesn't name
 #: one explicitly (e.g. "kalkis yap" / "take off" with no number). Shared by
@@ -147,6 +159,45 @@ def _validate_nav_to_point(params: Mapping[str, Any]) -> None:
             )
 
 
+def _validate_detect_object(params: Mapping[str, Any]) -> None:
+    _require_exact_keys(InstructionType.DETECT_OBJECT, params, {"target_class"})
+    target_class = params.get("target_class")
+    if not isinstance(target_class, str) or not target_class.strip():
+        raise SchemaError(
+            f"DETECT_OBJECT params.target_class must be a non-empty string, got {target_class!r}"
+        )
+
+
+def _validate_scan_area(params: Mapping[str, Any]) -> None:
+    _require_exact_keys(InstructionType.SCAN_AREA, params, {"vertices", "altitude_m"})
+
+    vertices = params.get("vertices")
+    if not isinstance(vertices, list) or len(vertices) < MIN_SCAN_AREA_VERTICES:
+        raise SchemaError(
+            f"SCAN_AREA params.vertices must be a list of at least {MIN_SCAN_AREA_VERTICES} "
+            f"points, got {vertices!r}"
+        )
+    for index, vertex in enumerate(vertices):
+        if not isinstance(vertex, Mapping) or set(vertex.keys()) != {"x_m", "y_m"}:
+            raise SchemaError(
+                f"SCAN_AREA params.vertices[{index}] must be an object with exactly x_m/y_m, "
+                f"got {vertex!r}"
+            )
+        for key in ("x_m", "y_m"):
+            value = _require_numeric(vertex, key)
+            if abs(value) > MAX_ABS_COORD_M:
+                raise SchemaError(
+                    f"SCAN_AREA params.vertices[{index}].{key} exceeds the {MAX_ABS_COORD_M}m "
+                    f"sanity bound, got {value}"
+                )
+
+    altitude_m = _require_numeric(params, "altitude_m")
+    if not (0.0 < altitude_m <= MAX_TAKEOFF_ALTITUDE_M):
+        raise SchemaError(
+            f"SCAN_AREA params.altitude_m must be in (0, {MAX_TAKEOFF_ALTITUDE_M}], got {altitude_m}"
+        )
+
+
 def _validate_empty_params(instr_type: InstructionType) -> Callable[[Mapping[str, Any]], None]:
     def _validate(params: Mapping[str, Any]) -> None:
         _require_exact_keys(instr_type, params, set())
@@ -164,8 +215,10 @@ _PARAM_VALIDATORS: dict[InstructionType, Callable[[Mapping[str, Any]], None]] = 
     InstructionType.GOTO: _validate_goto,
     InstructionType.NAV_TO_POINT: _validate_nav_to_point,
     InstructionType.SCAN: _validate_empty_params(InstructionType.SCAN),
+    InstructionType.SCAN_AREA: _validate_scan_area,
     InstructionType.TRACK: _validate_empty_params(InstructionType.TRACK),
     InstructionType.KAMIKAZE: _validate_empty_params(InstructionType.KAMIKAZE),
+    InstructionType.DETECT_OBJECT: _validate_detect_object,
     InstructionType.CLARIFY: _validate_empty_params(InstructionType.CLARIFY),
 }
 

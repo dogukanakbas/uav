@@ -62,17 +62,20 @@ receives commands. See that file's docstring and `ROADMAP.md` for what's still a
   - A new *kind* of plan input (map clicks) is a new module (`manual_plan.py`) that
     produces a plan dict and hands it to the existing `schema.parse_plan()` -- no
     change to `planner.py`, `executor.py`, or the chat path.
-  - A new drone capability (e.g. `DETECT_OBJECT`) is a new handler registered via
-    `PlanExecutor.register()`, not a new branch inside `PlanExecutor.execute()`.
+  - A new drone capability (e.g. `FOLLOW_OBJECT`, still reserved today) is a new
+    handler registered via `PlanExecutor.register()`, not a new branch inside
+    `PlanExecutor.execute()` -- `DETECT_OBJECT`/`SCAN_AREA` are the worked examples of
+    exactly this, added without touching `PlanExecutor.execute()`'s control flow.
 - **LSP** -- every `LLMProvider` honors the identical `generate_plan_json(str) -> str`
   contract and raises the same `LLMProviderError` on failure; every
   `DroneCommandPort` implementation (the real ROS adapter, or a test's in-memory
-  fake) is interchangeable because both merely need to satisfy the same six-method
+  fake) is interchangeable because both merely need to satisfy the same nine-method
   `Protocol`.
-- **ISP** -- `DroneCommandPort` exposes exactly the six operations a plan executor
-  needs (`arm`, `takeoff`, `set_flight_mode`, `set_mission_mode`, `goto_relative`,
-  `get_local_position`), not `GCSServerNode`'s full surface (logger, raw
-  subscriptions, telemetry dict). A handler can't reach for something it shouldn't.
+- **ISP** -- `DroneCommandPort` exposes exactly the operations a plan executor needs
+  (`arm`, `takeoff`, `set_flight_mode`, `set_mission_mode`, `goto_relative`,
+  `goto_absolute`, `start_detection`, `scan_area`, `get_local_position`), not
+  `GCSServerNode`'s full surface (logger, raw subscriptions, telemetry dict). A
+  handler can't reach for something it shouldn't.
 - **DIP** -- `MissionPlanner` depends on the `LLMProvider` abstraction
   (constructor-injected); `PlanExecutor` depends on the `DroneCommandPort`
   abstraction, never on `GCSServerNode` concretely. This is also exactly what makes
@@ -100,8 +103,8 @@ other half-wired pieces (see `tensorrt_yolov8.py`'s postprocess stub, or
 
 | Status | Types | Behavior |
 |---|---|---|
-| Implemented | `TAKEOFF`, `LAND`, `GOTO`, `NAV_TO_POINT`, `SCAN`, `TRACK`, `KAMIKAZE`, `CLARIFY` | `PlanExecutor` has a real handler; `CLARIFY` has no ROS effect, it just means "ask the operator to rephrase." `GOTO` is a body-relative offset (chat, e.g. "10 metre ileri"); `NAV_TO_POINT` is an absolute local-frame point (map clicks, via `manual_plan.py`) -- a multi-point route is just several `NAV_TO_POINT` instructions in one plan. |
-| Reserved for later phases | `WAIT`, `RTL`, `DETECT_OBJECT`, `FOLLOW_OBJECT`, `AUTONOMOUS_NAV` | Schema-valid (a plan naming one of these parses fine) but `PlanExecutor.execute()` raises `UnsupportedInstructionError` -- deliberately not faked. |
+| Implemented | `TAKEOFF`, `LAND`, `GOTO`, `NAV_TO_POINT`, `SCAN`, `SCAN_AREA`, `TRACK`, `KAMIKAZE`, `DETECT_OBJECT`, `CLARIFY` | `PlanExecutor` has a real handler; `CLARIFY` has no ROS effect, it just means "ask the operator to rephrase." `GOTO` is a body-relative offset (chat, e.g. "10 metre ileri"); `NAV_TO_POINT` is an absolute local-frame point (map clicks, via `manual_plan.py`) -- a multi-point route is just several `NAV_TO_POINT` instructions in one plan. `DETECT_OBJECT` is real, working vision config (forwards `target_class` to `yolo_target_tracker.py`). `SCAN_AREA` transmits a drawn polygon for real but doesn't yet fly a pattern bounded by it -- no flight-control consumer exists on either stack (see "Team boundary" in `ROADMAP.md`); today's fixed-radius `SCAN` behavior is what actually engages. |
+| Reserved for later phases | `WAIT`, `RTL`, `FOLLOW_OBJECT`, `AUTONOMOUS_NAV` | Schema-valid (a plan naming one of these parses fine) but `PlanExecutor.execute()` raises `UnsupportedInstructionError` -- deliberately not faked. `FOLLOW_OBJECT`'s intended params (`target_class` + `area_vertices`, "follow this class but never outside this area") are documented as a comment in `schema.py` so a future implementation has a contract to build against. |
 
 `SCAN`/`TRACK`/`KAMIKAZE`/`GOTO` map onto the `uav/mission_mode` values
 `mpc_controller_node.cpp`'s state machine already understands; `TAKEOFF`/`LAND`/`arm`
@@ -110,16 +113,17 @@ subsystem existed.
 
 ## Extension points for later phases
 
-**Object detection / object tracking / autonomous navigation** (the phases named when
-this subsystem was built): give `DETECT_OBJECT` / `FOLLOW_OBJECT` / `AUTONOMOUS_NAV` a
-real implementation by:
-1. Extending `DroneCommandPort` (and `GCSNodeCommandAdapter`) with whatever new
-   capability the handler needs (e.g. "start YOLO detection for class X" -- likely
-   wiring into `yolo_target_tracker.py`'s existing `uav/mission_mode` /
-   `uav/target_estimated_pose` topics rather than inventing a new channel).
+**Object tracking / autonomous navigation** (`FOLLOW_OBJECT`/`AUTONOMOUS_NAV`, still
+reserved -- `DETECT_OBJECT`/`SCAN_AREA` are already real, see the table above and
+`ros_bridge.py`'s `start_detection`/`scan_area`): give them a real implementation by:
+1. Extending `DroneCommandPort` (and `GCSNodeCommandAdapter`/`Px4NativeCommandAdapter`)
+   with whatever new capability the handler needs -- likely wiring into
+   `yolo_target_tracker.py`'s existing `uav/mission_mode` / `uav/target_estimated_pose`
+   topics (as `DETECT_OBJECT` already does via the new `uav/detect_target_class`)
+   rather than inventing a new channel.
 2. Writing a handler function with the same shape as the ones in `executor.py`
    (`(DroneCommandPort, params) -> str`).
-3. Calling `plan_executor.register(InstructionType.DETECT_OBJECT, your_handler)`
+3. Calling `plan_executor.register(InstructionType.FOLLOW_OBJECT, your_handler)`
    where `PlanExecutor` is constructed (`gcs_server_node.py`).
 No change to `schema.py`, `planner.py`, or the rest of `executor.py` is needed --
 that's the point of the registry.

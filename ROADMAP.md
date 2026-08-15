@@ -6,6 +6,18 @@ CLAUDE.md's "Known rough edges".
 
 ## Team / environment context
 
+- **Team boundary (don't blur this):** the teammate owns PX4/infra — `deploy/*.sh`,
+  `launch_gz_harmonic_swarm.sh` (they've since hardened it: a single shared Gazebo world +
+  `PX4_GZ_STANDALONE=1` per instance to fix a startup race that used to spawn 4 separate
+  worlds/windows), and `mpc_python_node.py`'s own control loop (state machine, arm/offboard
+  sequencing, MPC solve call). **Our side is the AI/planning layer**: `mission_planner/`
+  (schema, executor, LLM/rule-based interpreter, map-click plan builder) and
+  `gcs_server_node.py`'s chat+map surface — the point being that a map click *or* a typed/LLM
+  command both resolve to the same validated `MissionPlan`, and an adapter (`ros_bridge.py` /
+  `ros_bridge_px4_native.py`) is the only thing that knows which infra it's talking to. Our
+  integration points into their files stay additive/optional subscriptions
+  (`uav/mission_mode`, `uav/gcs_waypoint`, `uav/local_position`) — never edits to their state
+  machine or launch logic.
 - Shared dev server: `89.47.113.147` (Ubuntu 22.04, ROS 2 Humble, PX4-Autopilot, Gazebo
   Harmonic all pre-provisioned). A teammate actively develops there through the GCS web UI /
   XRDP desktop — **don't touch their live session or restart running nodes without checking
@@ -78,6 +90,28 @@ autonomous navigation without reworking the planner (see `mission_planner/README
       default `px4_1`) receives commands, no multi-drone selection yet.
       **Not yet verified against a real running drone** — built and unit-tested locally,
       the Ubuntu server was out of scope this pass; see "Not done yet" below.
+- [x] **Map Phase 1 (partial) + `DETECT_OBJECT`/`SCAN_AREA` real handlers.** Each
+      map-clicked point can now carry its own `action` (not just "git buraya" — "tara"/
+      "in"/"takip et"/"kamikaze" per point, via a Leaflet marker popup + `manual_plan.py`'s
+      `_RECOGNIZED_POINT_ACTIONS` mapping). New "🗺️ Alan Belirle" map mode draws a polygon
+      + picks a detection target class (`person`/`drone`/free-text "diğer…"), sent as a new
+      `area_mission` WS message → `manual_plan.build_plan_from_area()` → `[SCAN_AREA,
+      DETECT_OBJECT]`. **`DETECT_OBJECT` moved from reserved to a real, working handler**:
+      `target_class` is forwarded to `yolo_target_tracker.py` (new
+      `uav/detect_target_class` topic + a small extensible name→COCO-id table,
+      `_TARGET_CLASS_NAME_TO_COCO_ID`) — additive change, confirmed by diff (only the
+      hardcoded `TARGET_CLASS_IDS` module constant became a runtime-overridable instance
+      attribute; detection/EMA/`SCAN → KAMIKAZE` logic itself untouched). **`SCAN_AREA` is
+      honestly partial**: the drawn polygon is transmitted for real
+      (`geometry_msgs/PolygonStamped` on `uav/scan_area`) but no flight-control node on
+      either stack flies a pattern bounded by it yet — that's flight-control work, out of
+      our lane per "Team boundary" above; today's existing fixed-radius `SCAN` still
+      engages so this isn't a regression, just an honest partial capability (reply text
+      says so explicitly). **`FOLLOW_OBJECT` deliberately still reserved** — its intended
+      params (`target_class` + `area_vertices`) are documented as a schema.py comment for
+      whoever builds it next. Note: "drone" is not a standard COCO class — requesting it
+      logs a warning and leaves detection unchanged; reliable drone-detection needs a
+      custom-trained model, a product decision, not something faked here.
 
 ## Not done yet — next steps, roughly in order
 
@@ -89,21 +123,23 @@ autonomous navigation without reworking the planner (see `mission_planner/README
    target it picked, confirm the drone's odometry actually moves toward it. Then widen scope:
    multi-drone target selection, `TAKEOFF`/`LAND` equivalents if still wanted once the
    teammate's autonomy work has landed.
-3. **Reserved instruction types** (`DETECT_OBJECT`, `FOLLOW_OBJECT`, `AUTONOMOUS_NAV` —
-   schema-ready, executor currently raises `UnsupportedInstructionError`): implement real
-   handlers once the PX4-native autonomy work lands, reusing `yolo_target_tracker.py`'s
-   existing detection pipeline where possible instead of duplicating it.
+3. **Remaining reserved instruction types** (`FOLLOW_OBJECT`, `AUTONOMOUS_NAV` — schema-ready,
+   executor still raises `UnsupportedInstructionError`; `DETECT_OBJECT`/`SCAN_AREA` are done,
+   see below). `FOLLOW_OBJECT`'s intended params are already documented as a comment in
+   `schema.py`. Both need either PX4-native autonomy work to land first, or a node-level
+   design decision (reactive, like the existing `SCAN → KAMIKAZE` auto-escalation in
+   `yolo_target_tracker.py`) about where "pursue, but abandon and resume scanning once the
+   target leaves the area" actually lives — flight-control territory, see "Team boundary".
 4. **Pick and wire a real LLM provider.** Still deliberately deferred — see
    `mission_planner/README.md`, "Adding a real LLM provider". `RuleBasedLLMProvider` is the
    only one that exists today.
 5. **Get the security/launch-script fixes onto the server properly** once step 1 (git) is
    sorted — right now they're only applied as manually-verified in-place patches, not through
    a real deploy/merge process.
-6. **Map-based mission assignment, Phase 1 — basic task richness.** Per-point action selection
-   in the map UI (not just `NAV_TO_POINT` — also "SCAN here"/"LAND here" per clicked point,
-   extending the `waypoint_mission` payload with an `action` field per point; reuses
-   already-implemented handlers, no new executor work). Confirm-before-execute step for
-   map-drawn missions (misclicks are easy). Point reordering/undo in the UI.
+6. **Map-based mission assignment, Phase 1 — remaining basic-task-richness items.**
+   Per-point action selection is done (see below). Still open: a confirm-before-execute step
+   for map-drawn missions (misclicks are easy, especially for `KAMIKAZE`-per-point); point
+   reordering/undo in the UI (currently append-only, `Temizle` restarts from scratch).
 7. **Map-based mission assignment, Phase 2 — LLM + map hybrid.** Chat/LLM-driven plans render
    their points on the map for operator review before executing (this is where "manual control
    stays available even when the LLM is involved" really shows — LLM proposes, map displays,
@@ -111,9 +147,10 @@ autonomous navigation without reworking the planner (see `mission_planner/README
 8. **Map-based mission assignment, Phase 3 — "extreme" scenarios.** Multi-drone assignment from
    the map (different points/routes to different drones — depends on step 2, the PX4-native
    bridging work). Geofence/no-fly polygons drawn on the map, enforced as a plan-validation
-   step. Dynamic re-planning on detection events (ties to the reserved `DETECT_OBJECT`/
-   `FOLLOW_OBJECT` instruction types). Autonomous route optimization (ties to reserved
-   `AUTONOMOUS_NAV`).
+   step. **Real flight execution of `SCAN_AREA`'s drawn polygon** (a coverage/lawnmower
+   pattern bounded by it — today only the fixed-radius `SCAN` behavior actually flies).
+   Dynamic re-planning on detection events (ties to the still-reserved `FOLLOW_OBJECT`).
+   Autonomous route optimization (ties to reserved `AUTONOMOUS_NAV`).
 
 ## Verifying things still work
 

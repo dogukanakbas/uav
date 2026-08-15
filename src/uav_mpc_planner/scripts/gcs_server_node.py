@@ -155,6 +155,20 @@ class GCSServerNode(Node):
             return f"Rota oluşturulamadı: {exc} / Could not build route: {exc}"
         return self._execute_plan_and_reply(plan)
 
+    def handle_area_mission(self, vertices, target_class, altitude_m):
+        """Structured (non-text) mission input from the GCS web map's "Alan Belirle"
+        (define area) tool -- a drawn polygon plus a chosen detection target class.
+        Same manual-control-path shape as handle_waypoint_mission (see
+        mission_planner/manual_plan.py's build_plan_from_area); same synchronous /
+        never-raises / run-in-executor contract as handle_chat_command.
+        """
+        try:
+            plan = manual_plan.build_plan_from_area(vertices, target_class, altitude_m)
+        except SchemaError as exc:
+            self.get_logger().warning(f"Area mission could not be built: {exc}")
+            return f"Alan görevi oluşturulamadı: {exc} / Could not build area mission: {exc}"
+        return self._execute_plan_and_reply(plan)
+
     def _execute_plan_and_reply(self, plan: MissionPlan) -> str:
         """Shared by handle_chat_command and handle_waypoint_mission: execute an
         already-validated plan and compose the operator-facing reply, regardless of
@@ -244,6 +258,21 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                 except Exception:
                     ros_node.get_logger().exception("Unexpected error handling waypoint mission")
+                    reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
+            elif msg.get("type") == "area_mission":
+                # Map-drawn-area-driven mission (manual control path) -- same treatment
+                # as chat/waypoint_mission above.
+                try:
+                    loop = asyncio.get_running_loop()
+                    reply = await loop.run_in_executor(
+                        None,
+                        ros_node.handle_area_mission,
+                        msg.get("vertices", []),
+                        msg.get("target_class", ""),
+                        msg.get("altitude_m", 5.0),
+                    )
+                except Exception:
+                    ros_node.get_logger().exception("Unexpected error handling area mission")
                     reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
             if reply is not None:
                 await websocket.send_text(json.dumps({

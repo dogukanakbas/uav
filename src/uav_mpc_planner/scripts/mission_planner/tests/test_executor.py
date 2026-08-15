@@ -40,6 +40,12 @@ class _FakeDrone:
     def goto_absolute(self, x_m, y_m, z_m):
         self._record("goto_absolute", x_m, y_m, z_m)
 
+    def start_detection(self, target_class):
+        self._record("start_detection", target_class)
+
+    def scan_area(self, vertices, altitude_m):
+        self._record("scan_area", vertices, altitude_m)
+
 
 def _plan(*instructions: Instruction) -> MissionPlan:
     return MissionPlan(instructions=tuple(instructions), reply="test plan")
@@ -82,6 +88,36 @@ class PlanExecutorTests(unittest.TestCase):
 
         goto_calls = [args for name, args in drone.calls if name == "goto_absolute"]
         self.assertEqual(goto_calls, [(1.0, 0.0, 5.0), (2.0, 0.0, 5.0)])
+
+    def test_detect_object_calls_start_detection(self):
+        drone = _FakeDrone()
+        plan = _plan(Instruction(InstructionType.DETECT_OBJECT, {"target_class": "person"}))
+        PlanExecutor().execute(plan, drone)
+        self.assertIn(("start_detection", ("person",)), drone.calls)
+
+    def test_scan_area_calls_scan_area_and_sets_scan_mode(self):
+        drone = _FakeDrone()
+        vertices_params = [{"x_m": 0.0, "y_m": 0.0}, {"x_m": 1.0, "y_m": 0.0}, {"x_m": 1.0, "y_m": 1.0}]
+        plan = _plan(
+            Instruction(InstructionType.SCAN_AREA, {"vertices": vertices_params, "altitude_m": 5.0})
+        )
+        PlanExecutor().execute(plan, drone)
+
+        call_names = [name for name, _ in drone.calls]
+        self.assertIn("scan_area", call_names)
+        self.assertIn(("set_mission_mode", ("SCAN",)), drone.calls)
+        scan_area_args = next(args for name, args in drone.calls if name == "scan_area")
+        self.assertEqual(scan_area_args[0], [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
+        self.assertEqual(scan_area_args[1], 5.0)
+
+    def test_follow_object_still_reserved(self):
+        # Regression guard: DETECT_OBJECT/SCAN_AREA got real handlers this pass,
+        # FOLLOW_OBJECT deliberately did not (see ROADMAP.md, "Team boundary").
+        drone = _FakeDrone()
+        with self.assertRaises(UnsupportedInstructionError):
+            PlanExecutor().execute(
+                _plan(Instruction(InstructionType.FOLLOW_OBJECT, {"target_class": "person"})), drone
+            )
 
     def test_land_calls_set_flight_mode_auto_land(self):
         drone = _FakeDrone()

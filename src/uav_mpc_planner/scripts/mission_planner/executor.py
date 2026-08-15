@@ -13,7 +13,7 @@ navigation) are expected to use once ``DETECT_OBJECT``/``FOLLOW_OBJECT``/
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .schema import Instruction, InstructionType, MissionPlan, RESERVED_TYPES
 
@@ -59,6 +59,17 @@ class DroneCommandPort(Protocol):
     def goto_absolute(self, x_m: float, y_m: float, z_m: float) -> None:
         """Command an absolute local-frame waypoint (e.g. from a map click), unlike
         goto_relative this is not added to the drone's current position."""
+
+    def start_detection(self, target_class: str) -> None:
+        """Tell the vision pipeline what to look for (e.g. "person") -- real, working
+        vision config, not a flight command."""
+
+    def scan_area(self, vertices: Sequence[tuple[float, float]], altitude_m: float) -> None:
+        """Record the area (local-frame polygon) a SCAN_AREA instruction should cover.
+        Transmits the bounds for real, but does not itself fly a coverage pattern
+        respecting them -- no flight-control node consumes this yet on either stack, see
+        ROADMAP.md. Implementations should still also call set_mission_mode("SCAN") so
+        today's existing (unbounded) scan behavior engages."""
 
 
 InstructionHandler = Callable[[DroneCommandPort, Mapping[str, Any]], str]
@@ -110,6 +121,28 @@ def _handle_scan(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
     return "SCAN: search pattern engaged."
 
 
+def _handle_scan_area(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    vertices = [(float(v["x_m"]), float(v["y_m"])) for v in params["vertices"]]
+    altitude_m = float(params["altitude_m"])
+    drone.scan_area(vertices, altitude_m)
+    drone.set_mission_mode("SCAN")
+    drone.set_flight_mode("OFFBOARD")
+    # Honest about the current limitation (see ROADMAP.md, "Team boundary"): the area is
+    # recorded/transmitted for real, but no flight-control node flies a pattern bounded by
+    # it yet -- today's SCAN behavior (fixed-radius, centered on the trigger point) is what
+    # actually engages.
+    return (
+        f"SCAN_AREA: {len(vertices)} noktalı alan kaydedildi, ancak sınırlara uyan tarama "
+        "deseni henüz uçuş kontrolüne bağlanmadı -- mevcut sabit yarıçaplı tarama devrede."
+    )
+
+
+def _handle_detect_object(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    target_class = params["target_class"]
+    drone.start_detection(target_class)
+    return f"DETECT_OBJECT: aranan hedef sınıfı '{target_class}' olarak ayarlandı."
+
+
 def _handle_track(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
     drone.set_mission_mode("TRACK")
     drone.set_flight_mode("OFFBOARD")
@@ -133,8 +166,10 @@ _DEFAULT_HANDLERS: dict[InstructionType, InstructionHandler] = {
     InstructionType.GOTO: _handle_goto,
     InstructionType.NAV_TO_POINT: _handle_nav_to_point,
     InstructionType.SCAN: _handle_scan,
+    InstructionType.SCAN_AREA: _handle_scan_area,
     InstructionType.TRACK: _handle_track,
     InstructionType.KAMIKAZE: _handle_kamikaze,
+    InstructionType.DETECT_OBJECT: _handle_detect_object,
     InstructionType.CLARIFY: _handle_clarify,
 }
 

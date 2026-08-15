@@ -70,6 +70,38 @@ class ParsePlanValidTests(unittest.TestCase):
             [1.0, 2.0, 3.0],
         )
 
+    def test_valid_detect_object_plan_parses(self):
+        plan = parse_plan(
+            {
+                "instructions": [{"type": "DETECT_OBJECT", "params": {"target_class": "person"}}],
+                "reply": "Hedef ayarlandı.",
+            }
+        )
+        self.assertEqual(plan.instructions[0].type, InstructionType.DETECT_OBJECT)
+        self.assertEqual(plan.instructions[0].params, {"target_class": "person"})
+
+    def test_valid_scan_area_plan_parses(self):
+        plan = parse_plan(
+            {
+                "instructions": [
+                    {
+                        "type": "SCAN_AREA",
+                        "params": {
+                            "vertices": [
+                                {"x_m": 0.0, "y_m": 0.0},
+                                {"x_m": 10.0, "y_m": 0.0},
+                                {"x_m": 10.0, "y_m": 10.0},
+                            ],
+                            "altitude_m": 5.0,
+                        },
+                    }
+                ],
+                "reply": "Alan taranıyor.",
+            }
+        )
+        self.assertEqual(plan.instructions[0].type, InstructionType.SCAN_AREA)
+        self.assertEqual(len(plan.instructions[0].params["vertices"]), 3)
+
     def test_reserved_type_is_schema_valid(self):
         # The schema layer doesn't know "not yet implemented" -- that's the
         # executor's concern, not validation's.
@@ -126,6 +158,56 @@ class ParsePlanRejectionTests(unittest.TestCase):
                         {
                             "type": "NAV_TO_POINT",
                             "params": {"x_m": 9999.0, "y_m": 0.0, "z_m": 5.0},
+                        }
+                    ],
+                    "reply": "no",
+                }
+            )
+
+    def test_detect_object_missing_target_class_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan({"instructions": [{"type": "DETECT_OBJECT", "params": {}}], "reply": "no"})
+
+    def test_detect_object_empty_target_class_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [{"type": "DETECT_OBJECT", "params": {"target_class": "   "}}],
+                    "reply": "no",
+                }
+            )
+
+    def test_scan_area_too_few_vertices_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {
+                            "type": "SCAN_AREA",
+                            "params": {
+                                "vertices": [{"x_m": 0.0, "y_m": 0.0}, {"x_m": 1.0, "y_m": 0.0}],
+                                "altitude_m": 5.0,
+                            },
+                        }
+                    ],
+                    "reply": "no",
+                }
+            )
+
+    def test_scan_area_missing_altitude_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {
+                            "type": "SCAN_AREA",
+                            "params": {
+                                "vertices": [
+                                    {"x_m": 0.0, "y_m": 0.0},
+                                    {"x_m": 1.0, "y_m": 0.0},
+                                    {"x_m": 1.0, "y_m": 1.0},
+                                ]
+                            },
                         }
                     ],
                     "reply": "no",

@@ -352,9 +352,30 @@ body {
     color: #000;
     border-color: var(--accent);
 }
-#map-mission-clear:not(:disabled):hover {
+#map-mission-clear:not(:disabled):hover,
+#map-area-clear:not(:disabled):hover {
     border-color: var(--danger);
     color: var(--danger);
+}
+
+.map-mission-bar select,
+.map-mission-bar input[type="text"] {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 0.75rem;
+}
+
+/* Per-point action picker (Leaflet marker popup) */
+.leaflet-popup-content .point-action-select {
+    background: var(--panel-bg);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 3px 6px;
+    font-size: 0.8rem;
 }
 
 .mission-point-marker {

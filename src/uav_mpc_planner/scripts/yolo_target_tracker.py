@@ -33,8 +33,21 @@ from std_msgs.msg import String
 from sensor_msgs.msg import CompressedImage, Image
 from cv_bridge import CvBridge
 
-# COCO class ids treated as a valid target: person, cell phone
+# COCO class ids treated as a valid target: person, cell phone. Default/fallback when no
+# DETECT_OBJECT instruction has configured anything else -- see
+# _TARGET_CLASS_NAME_TO_COCO_ID and detect_target_class_callback below.
 TARGET_CLASS_IDS = (0, 67)
+
+# Name -> COCO class id, used by detect_target_class_callback() to turn a DETECT_OBJECT
+# instruction's target_class string (see mission_planner/executor.py) into YOLO class ids.
+# Deliberately small and extensible ("ilerleyen zamanlarda şekillenir" -- more classes get
+# added here as they're needed, not baked into the plan schema). NOTE: "drone" is not a
+# standard YOLOv8n/COCO class -- there is no entry for it yet; requesting it logs a clear
+# warning and leaves detection unchanged rather than silently detecting nothing.
+_TARGET_CLASS_NAME_TO_COCO_ID = {
+    "person": 0,
+    "cell phone": 67,
+}
 
 
 class YoloTargetTrackerNode(Node):
@@ -66,6 +79,12 @@ class YoloTargetTrackerNode(Node):
         self.mode_pub_ = self.create_publisher(String, 'uav/mission_mode', 10)
         self.mode_sub_ = self.create_subscription(String, 'uav/mission_mode', self.mode_callback, 10)
         self.image_sub_ = self.create_subscription(Image, image_topic, self.image_callback, 10)
+        # DETECT_OBJECT instruction's target_class, forwarded here by
+        # mission_planner's ros_bridge.py/ros_bridge_px4_native.py -- see
+        # detect_target_class_callback below. Entirely optional: if nothing is ever
+        # published here, detection keeps using the TARGET_CLASS_IDS default.
+        self.detect_target_class_sub_ = self.create_subscription(
+            String, 'uav/detect_target_class', self.detect_target_class_callback, 10)
 
         self.cv_bridge = CvBridge()
 
@@ -87,6 +106,7 @@ class YoloTargetTrackerNode(Node):
         self.alpha = 0.1
 
         self.mission_mode = "TRACK"  # Default mode
+        self.target_class_ids = TARGET_CLASS_IDS  # overridden by detect_target_class_callback
 
         if not YOLO_AVAILABLE:
             self.get_logger().error("ultralytics package not found! Please run: pip install ultralytics")
@@ -102,6 +122,19 @@ class YoloTargetTrackerNode(Node):
             if self.mission_mode != new_mode:
                 self.get_logger().info(f"MISSION MODE CHANGED TO: {new_mode}")
                 self.mission_mode = new_mode
+
+    def detect_target_class_callback(self, msg):
+        name = msg.data.strip().lower()
+        coco_id = _TARGET_CLASS_NAME_TO_COCO_ID.get(name)
+        if coco_id is None:
+            self.get_logger().warn(
+                f"DETECT_OBJECT requested target_class={name!r}, which has no known COCO "
+                f"class mapping (known: {sorted(_TARGET_CLASS_NAME_TO_COCO_ID)}) -- leaving "
+                "detection classes unchanged."
+            )
+            return
+        self.get_logger().info(f"Detection target class set to {name!r} (COCO id {coco_id}).")
+        self.target_class_ids = (coco_id,)
 
     def image_callback(self, msg):
         if self.model is None:
@@ -121,7 +154,7 @@ class YoloTargetTrackerNode(Node):
         for r in results:
             for box in r.boxes:
                 cls_id = int(box.cls[0])
-                if cls_id in TARGET_CLASS_IDS:
+                if cls_id in self.target_class_ids:
                     target_bbox = box.xyxy[0].cpu().numpy()
                     target_found = True
 

@@ -64,12 +64,26 @@
                     <button id="map-mission-toggle" class="map-toolbar-btn" title="Haritaya tıklayarak görev noktaları ekle">
                         <i class="fa-solid fa-location-crosshairs"></i> Haritadan Görev Ata
                     </button>
+                    <button id="map-area-toggle" class="map-toolbar-btn" title="Haritada bir alan (bölge) çiz">
+                        <i class="fa-solid fa-draw-polygon"></i> Alan Belirle
+                    </button>
                 </div>
                 <div id="map"></div>
                 <div class="map-mission-bar" id="map-mission-bar" hidden>
                     <span id="map-mission-count">0 nokta seçildi</span>
                     <button id="map-mission-send" disabled>Gönder</button>
                     <button id="map-mission-clear" disabled>Temizle</button>
+                </div>
+                <div class="map-mission-bar" id="map-area-bar" hidden>
+                    <span id="map-area-count">0 köşe seçildi</span>
+                    <select id="map-area-target-class">
+                        <option value="person">İnsan</option>
+                        <option value="drone">Drone</option>
+                        <option value="__custom__">Diğer…</option>
+                    </select>
+                    <input type="text" id="map-area-target-class-custom" placeholder="hedef sınıfı" hidden />
+                    <button id="map-area-send" disabled>Gönder</button>
+                    <button id="map-area-clear" disabled>Temizle</button>
                 </div>
             </div>
         </div>
@@ -94,6 +108,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=3"></script>
+    <script src="app.js?v=4"></script>
 </body>
 </html>
