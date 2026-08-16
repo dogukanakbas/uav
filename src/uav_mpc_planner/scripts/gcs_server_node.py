@@ -60,13 +60,25 @@ class GCSServerNode(Node):
             raise RuntimeError(
                 f"UAV_STACK={uav_stack!r} is not recognized. Supported values: {_SUPPORTED_UAV_STACKS}."
             )
+        # Read once, shared by the px4_native telemetry subscription below and the
+        # Px4NativeCommandAdapter construction further down.
+        target_ns = os.environ.get("UAV_TARGET_NS", "px4_1")
 
-        # ROS 2 Subscriptions (MAVROS telemetry topics don't exist on the PX4-native
-        # stack, so there's nothing useful to subscribe to there -- skip them rather
-        # than leaving permanently-unfulfilled subscriptions around).
+        # ROS 2 Subscriptions (MAVROS's own topics don't exist on the PX4-native stack,
+        # so those two are skipped there -- but position telemetry (map dot + altitude
+        # readout) does have a PX4-native equivalent: mpc_python_node.py already
+        # republishes its own position (NED->ENU converted) on uav/local_position for
+        # Px4NativeCommandAdapter's own use, and pose_cb's PoseStamped handling is
+        # identical either way, so it's reused here rather than adding a second
+        # callback. mode/armed are NOT wired for px4_native -- PX4's arming/nav-state
+        # isn't exposed via a MAVROS-shaped topic on this stack, so those chips stay at
+        # their initial placeholder values; a known partial gap (see ROADMAP.md), not
+        # something faked here.
         if uav_stack == "mavros":
             self.create_subscription(PoseStamped, 'mavros/local_position/pose', self.pose_cb, 10)
             self.create_subscription(State, 'mavros/state', self.state_cb, 10)
+        elif uav_stack == "px4_native":
+            self.create_subscription(PoseStamped, f'/{target_ns}/uav/local_position', self.pose_cb, 10)
         self.create_subscription(CompressedImage, 'uav/camera/image_compressed', self.image_cb, 10)
 
         # ROS 2 Publishers -- only meaningful for the MAVROS stack (GCSNodeCommandAdapter
@@ -102,7 +114,6 @@ class GCSServerNode(Node):
         self.mission_planner = _build_mission_planner()
         self.plan_executor = PlanExecutor()
         if uav_stack == "px4_native":
-            target_ns = os.environ.get("UAV_TARGET_NS", "px4_1")
             self.command_port = Px4NativeCommandAdapter(self, target_ns)
             self.get_logger().info(f"UAV_STACK=px4_native, commanding namespace '{target_ns}'.")
         else:
