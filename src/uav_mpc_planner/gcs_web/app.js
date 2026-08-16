@@ -72,6 +72,11 @@ ws.onmessage = function(event) {
         updateTelemetry(msg.data);
     } else if (msg.type === "chat_reply") {
         addMessage(msg.text, 'ai');
+        // Clears the "Görev çalışıyor..." status left by the mission builder (see
+        // below) -- chat/waypoint/mission replies all share this one channel, so any
+        // reply is a reasonable signal to stop showing "running".
+        const stepStatusEl = document.getElementById('mission-step-status');
+        if (stepStatusEl) stepStatusEl.innerText = '';
     }
 };
 
@@ -136,53 +141,22 @@ chatInput.addEventListener('keypress', function(e) {
     }
 });
 
-// --- Map Mission Assignment (manual, click-to-waypoint control path) ---
-// Independent of the chat/LLM path above -- both send different WS message types
-// ("waypoint_mission" here vs "chat") but the server resolves both through the same
-// validated MissionPlan -> PlanExecutor pipeline (see mission_planner/manual_plan.py).
-// This is what keeps manual map control available regardless of which LLMProvider (or
-// none) the chat path is using.
-let missionModeActive = false;
-let pendingPoints = []; // {x, y, z, marker}
+// --- Unified mission builder (manual, map-driven control path) ---
+// Independent of the chat/LLM path above -- sends one WS message type ("mission", an
+// ordered list of steps) which the server resolves via mission_schema.parse_mission_steps
+// -> mission_compiler.compile_mission -> the same PlanExecutor the chat path uses. This
+// is what keeps manual map control available regardless of which LLMProvider (or none)
+// the chat path is using, and lets one mission mix point/hold/area steps in order --
+// each step continues from wherever the drone is by the time it's reached.
+//
+// missionSteps holds the operator-facing step objects (kind + params + the Leaflet
+// layer(s) that represent it on the map, if any). stepToWire() converts one to the wire
+// shape mission_schema.py expects on send.
+let missionSteps = [];
 let missionPolyline = null;
 
-const missionToggleBtn = document.getElementById('map-mission-toggle');
-const missionBar = document.getElementById('map-mission-bar');
-const missionCountLabel = document.getElementById('map-mission-count');
-const missionSendBtn = document.getElementById('map-mission-send');
-const missionClearBtn = document.getElementById('map-mission-clear');
-
-function updateMissionBar() {
-    missionCountLabel.innerText = `${pendingPoints.length} nokta seçildi`;
-    missionSendBtn.disabled = pendingPoints.length === 0;
-    missionClearBtn.disabled = pendingPoints.length === 0;
-}
-
-function clearPendingPoints() {
-    pendingPoints.forEach(p => map.removeLayer(p.marker));
-    pendingPoints = [];
-    if (missionPolyline) {
-        map.removeLayer(missionPolyline);
-        missionPolyline = null;
-    }
-    updateMissionBar();
-}
-
-function setMissionMode(active) {
-    missionModeActive = active;
-    missionToggleBtn.classList.toggle('active', active);
-    missionBar.hidden = !active;
-    if (!active) {
-        clearPendingPoints();
-    } else {
-        setAreaMode(false); // mutually exclusive with area-drawing mode, see below
-    }
-}
-
-// Per-point action: each marker's own choice of what to do at that point, not just
-// "go here". All map to already-implemented instruction types on the backend (see
-// manual_plan.py's _RECOGNIZED_POINT_ACTIONS) -- no new backend work needed to add an
-// action here, only keeping this list in sync with that one.
+// Actions a GOTO_POINT step's marker may carry -- mirrors
+// mission_schema._RECOGNIZED_GOTO_ACTIONS; keep in sync with that list.
 const POINT_ACTIONS = [
     { value: 'NAV_TO_POINT', label: 'Git buraya' },
     { value: 'SCAN', label: 'Tara' },
@@ -191,167 +165,514 @@ const POINT_ACTIONS = [
     { value: 'KAMIKAZE', label: 'Kamikaze' },
 ];
 
-function addMissionPoint(latlng) {
-    const local = latLngToLocal(latlng.lat, latlng.lng);
-    // Default to the drone's last known altitude so a map route holds level flight
-    // unless a later phase adds per-point altitude selection.
-    const altitude = lastTelemetry ? lastTelemetry.altitude : 5.0;
-    const pointIndex = pendingPoints.length;
+function actionLabel(action) {
+    const found = POINT_ACTIONS.find(a => a.value === action);
+    return found ? found.label : action;
+}
 
-    const marker = L.marker(latlng, {
-        icon: L.divIcon({
-            className: 'mission-point-marker',
-            html: String(pointIndex + 1),
-            iconSize: [22, 22],
-            iconAnchor: [11, 11]
-        })
-    }).addTo(map);
+function patternLabel(pattern) {
+    return pattern === 'COVERAGE' ? 'Tüm alanı tara' : 'Sadece köşeleri tara';
+}
 
-    const point = { x: local.x, y: local.y, z: altitude, action: 'NAV_TO_POINT', marker: marker };
-    pendingPoints.push(point);
-
-    // Per-point action picker: click the marker, pick what it should do there.
-    const optionsHtml = POINT_ACTIONS.map(a => `<option value="${a.value}">${a.label}</option>`).join('');
-    marker.bindPopup(
-        `<select class="point-action-select" data-point-index="${pointIndex}">${optionsHtml}</select>`
-    );
-    marker.on('popupopen', function() {
-        const select = document.querySelector(`.point-action-select[data-point-index="${pointIndex}"]`);
-        if (!select) return;
-        select.value = point.action;
-        select.addEventListener('change', function() {
-            point.action = select.value;
-        });
+function stepIcon(number) {
+    return L.divIcon({
+        className: 'mission-point-marker',
+        html: String(number),
+        iconSize: [22, 22],
+        iconAnchor: [11, 11]
     });
-
-    const latlngs = pendingPoints.map(p => p.marker.getLatLng());
-    if (missionPolyline) {
-        missionPolyline.setLatLngs(latlngs);
-    } else {
-        missionPolyline = L.polyline(latlngs, { color: '#40e0d0', weight: 2, dashArray: '4 4' }).addTo(map);
-    }
-    updateMissionBar();
 }
 
-map.on('click', function(e) {
-    if (missionModeActive) {
-        addMissionPoint(e.latlng);
-    }
-});
+function centroidOf(vertices) {
+    const sum = vertices.reduce((acc, v) => ({ x: acc.x + v.x, y: acc.y + v.y }), { x: 0, y: 0 });
+    return { x: sum.x / vertices.length, y: sum.y / vertices.length };
+}
 
-missionToggleBtn.addEventListener('click', function() {
-    setMissionMode(!missionModeActive);
-});
+function readTargetClass(selectEl, customEl) {
+    return selectEl.value === '__custom__' ? customEl.value.trim() : selectEl.value;
+}
 
-missionSendBtn.addEventListener('click', function() {
-    if (pendingPoints.length === 0) return;
-    const points = pendingPoints.map(p => ({ x: p.x, y: p.y, z: p.z, action: p.action }));
-    ws.send(JSON.stringify({ type: 'waypoint_mission', points: points }));
-    addMessage(`${points.length} noktalı rota gönderildi.`, 'user');
-    clearPendingPoints();
-    setMissionMode(false);
-});
+// DOM refs -------------------------------------------------------------
+const gotoToggleBtn = document.getElementById('step-goto-toggle');
+const areaToggleBtn = document.getElementById('step-area-toggle');
+const holdToggleBtn = document.getElementById('step-hold-toggle');
 
-missionClearBtn.addEventListener('click', clearPendingPoints);
+const areaFormBar = document.getElementById('area-form-bar');
+const areaFormCount = document.getElementById('area-form-count');
+const areaFormPattern = document.getElementById('area-form-pattern');
+const areaFormSpacingWrap = document.getElementById('area-form-spacing-wrap');
+const areaFormSpacing = document.getElementById('area-form-spacing');
+const areaFormTargetClass = document.getElementById('area-form-target-class');
+const areaFormTargetClassCustom = document.getElementById('area-form-target-class-custom');
+const areaFormOnDetect = document.getElementById('area-form-on-detect');
+const areaFormComplete = document.getElementById('area-form-complete');
+const areaFormCancel = document.getElementById('area-form-cancel');
 
-// --- Area Mission (manual, draw-a-region control path) ---
-// Same "manual control, independent of chat/LLM" spirit as the waypoint mode above, but
-// sends a drawn polygon + a chosen detection target instead of a route -- see
-// manual_plan.py's build_plan_from_area(). Mutually exclusive with waypoint mode (see
-// setMissionMode above) so a map click always has one unambiguous meaning.
+const holdFormBar = document.getElementById('hold-form-bar');
+const holdFormDuration = document.getElementById('hold-form-duration');
+const holdFormTargetClass = document.getElementById('hold-form-target-class');
+const holdFormTargetClassCustom = document.getElementById('hold-form-target-class-custom');
+const holdFormAdd = document.getElementById('hold-form-add');
+const holdFormCancel = document.getElementById('hold-form-cancel');
+
+const stepListEl = document.getElementById('mission-step-list');
+const stepStatusEl = document.getElementById('mission-step-status');
+const missionSendBtn = document.getElementById('mission-send');
+const missionClearBtn = document.getElementById('mission-clear');
+
+// --- Mode state ---------------------------------------------------------
+let gotoModeActive = false;
 let areaModeActive = false;
-let areaVertices = []; // {x, y, marker}
-let areaPolygon = null;
+let areaDraftVertices = []; // {x, y, marker} -- only while drawing a *new* area
+let areaDraftPolygon = null;
+let editingAreaIndex = null; // non-null while area-form-bar is editing an existing step
+let editingHoldIndex = null; // non-null while hold-form-bar is editing an existing step
 
-const areaToggleBtn = document.getElementById('map-area-toggle');
-const areaBar = document.getElementById('map-area-bar');
-const areaCountLabel = document.getElementById('map-area-count');
-const areaTargetClassSelect = document.getElementById('map-area-target-class');
-const areaTargetClassCustom = document.getElementById('map-area-target-class-custom');
-const areaSendBtn = document.getElementById('map-area-send');
-const areaClearBtn = document.getElementById('map-area-clear');
-
-function updateAreaBar() {
-    areaCountLabel.innerText = `${areaVertices.length} köşe seçildi`;
-    const enoughVertices = areaVertices.length >= 3; // SCAN_AREA needs a polygon, not a line
-    areaSendBtn.disabled = !enoughVertices;
-    areaClearBtn.disabled = areaVertices.length === 0;
+function setGotoMode(active) {
+    gotoModeActive = active;
+    gotoToggleBtn.classList.toggle('active', active);
+    if (active) {
+        if (areaModeActive) setAreaMode(false);
+        cancelHoldForm();
+    }
 }
 
-function clearAreaVertices() {
-    areaVertices.forEach(v => map.removeLayer(v.marker));
-    areaVertices = [];
-    if (areaPolygon) {
-        map.removeLayer(areaPolygon);
-        areaPolygon = null;
+function clearAreaDraft() {
+    areaDraftVertices.forEach(v => map.removeLayer(v.marker));
+    areaDraftVertices = [];
+    if (areaDraftPolygon) {
+        map.removeLayer(areaDraftPolygon);
+        areaDraftPolygon = null;
     }
-    updateAreaBar();
 }
 
 function setAreaMode(active) {
     areaModeActive = active;
     areaToggleBtn.classList.toggle('active', active);
-    areaBar.hidden = !active;
-    if (!active) {
-        clearAreaVertices();
-    } else {
-        setMissionMode(false); // mutually exclusive with waypoint mode above
+    areaFormBar.hidden = !active;
+    clearAreaDraft();
+    if (active) {
+        if (gotoModeActive) setGotoMode(false);
+        cancelHoldForm();
+        editingAreaIndex = null;
+        areaFormComplete.innerText = 'Alanı Tamamla';
+        areaFormPattern.value = 'PERIMETER';
+        areaFormSpacingWrap.hidden = true;
+        areaFormTargetClass.value = '';
+        areaFormTargetClassCustom.hidden = true;
+        areaFormTargetClassCustom.value = '';
+        areaFormOnDetect.value = 'KAMIKAZE';
+        areaFormCount.innerText = '0 köşe seçildi';
+        areaFormComplete.disabled = true;
     }
 }
 
-function addAreaVertex(latlng) {
+function cancelHoldForm() {
+    holdFormBar.hidden = true;
+    editingHoldIndex = null;
+    holdFormAdd.innerText = 'Ekle';
+}
+
+function openHoldFormForNew() {
+    setGotoMode(false);
+    setAreaMode(false);
+    editingHoldIndex = null;
+    holdFormDuration.value = 60;
+    holdFormTargetClass.value = '';
+    holdFormTargetClassCustom.hidden = true;
+    holdFormTargetClassCustom.value = '';
+    holdFormAdd.innerText = 'Ekle';
+    holdFormBar.hidden = false;
+}
+
+function openHoldFormForEdit(index) {
+    setGotoMode(false);
+    setAreaMode(false);
+    const step = missionSteps[index];
+    editingHoldIndex = index;
+    holdFormDuration.value = step.duration_s;
+    if (!step.target_class) {
+        holdFormTargetClass.value = '';
+        holdFormTargetClassCustom.hidden = true;
+    } else if (step.target_class === 'person' || step.target_class === 'drone') {
+        holdFormTargetClass.value = step.target_class;
+        holdFormTargetClassCustom.hidden = true;
+    } else {
+        holdFormTargetClass.value = '__custom__';
+        holdFormTargetClassCustom.hidden = false;
+        holdFormTargetClassCustom.value = step.target_class;
+    }
+    holdFormAdd.innerText = 'Güncelle';
+    holdFormBar.hidden = false;
+}
+
+function openAreaFormForEdit(index) {
+    setGotoMode(false);
+    if (areaModeActive) setAreaMode(false);
+    cancelHoldForm();
+    const step = missionSteps[index];
+    editingAreaIndex = index;
+    areaFormBar.hidden = false;
+    areaFormCount.innerText = `${step.vertices.length} köşe (düzenleniyor)`;
+    areaFormPattern.value = step.pattern;
+    areaFormSpacingWrap.hidden = step.pattern !== 'COVERAGE';
+    areaFormSpacing.value = step.spacing_m || 5;
+    if (!step.target_class) {
+        areaFormTargetClass.value = '';
+        areaFormTargetClassCustom.hidden = true;
+    } else if (step.target_class === 'person' || step.target_class === 'drone') {
+        areaFormTargetClass.value = step.target_class;
+        areaFormTargetClassCustom.hidden = true;
+    } else {
+        areaFormTargetClass.value = '__custom__';
+        areaFormTargetClassCustom.hidden = false;
+        areaFormTargetClassCustom.value = step.target_class;
+    }
+    areaFormOnDetect.value = step.on_detect;
+    areaFormComplete.disabled = false;
+    areaFormComplete.innerText = 'Güncelle';
+}
+
+// --- Adding a GOTO_POINT step -------------------------------------------
+function bindGotoPopup(step) {
+    const optionsHtml = POINT_ACTIONS.map(a => `<option value="${a.value}">${a.label}</option>`).join('');
+    step.marker.bindPopup(`<select class="point-action-select">${optionsHtml}</select>`);
+    step.marker.on('popupopen', function(e) {
+        const select = e.popup.getElement().querySelector('.point-action-select');
+        if (!select) return;
+        select.value = step.action;
+        select.onchange = function() {
+            step.action = select.value;
+            renderStepList();
+        };
+    });
+}
+
+// Builds a live GOTO_POINT step (marker + popup) but does not push/render it -- shared
+// by addGotoPointStep (a fresh map click) and loadMissionFromWire (reconstructing a
+// previously-sent mission, see the mission-log-entry click handler below).
+function createGotoPointStep(x, y, z, action) {
+    const marker = L.marker(localToLatLng(x, y), { icon: stepIcon(missionSteps.length + 1) }).addTo(map);
+    const step = { kind: 'GOTO_POINT', x: x, y: y, z: z, action: action, marker: marker };
+    bindGotoPopup(step);
+    return step;
+}
+
+function addGotoPointStep(latlng) {
     const local = latLngToLocal(latlng.lat, latlng.lng);
-    const marker = L.marker(latlng, {
-        icon: L.divIcon({
-            className: 'mission-point-marker',
-            html: String(areaVertices.length + 1),
-            iconSize: [22, 22],
-            iconAnchor: [11, 11]
-        })
-    }).addTo(map);
-    areaVertices.push({ x: local.x, y: local.y, marker: marker });
-
-    const latlngs = areaVertices.map(v => v.marker.getLatLng());
-    if (areaPolygon) {
-        areaPolygon.setLatLngs(latlngs);
-    } else {
-        areaPolygon = L.polygon(latlngs, { color: '#ffa502', weight: 2, fillOpacity: 0.1 }).addTo(map);
-    }
-    updateAreaBar();
+    // Default to the drone's last known altitude so a plain "go here" step holds level
+    // flight unless the operator picks another action.
+    const altitude = lastTelemetry ? lastTelemetry.altitude : 5.0;
+    missionSteps.push(createGotoPointStep(local.x, local.y, altitude, 'NAV_TO_POINT'));
+    renderAll();
 }
 
-map.on('click', function(e) {
-    if (areaModeActive) {
-        addAreaVertex(e.latlng);
+// --- Adding/updating a SCAN_AREA step ------------------------------------
+// Builds a live SCAN_AREA step (polygon + numbered centroid marker) from already-known
+// vertices/params but does not push/render it -- shared by areaFormComplete's "new
+// area" branch and loadMissionFromWire (see the mission-log-entry click handler below).
+function createScanAreaStep(vertices, altitude_m, pattern, spacing_m, target_class, on_detect) {
+    const latlngs = vertices.map(v => localToLatLng(v.x, v.y));
+    const polygon = L.polygon(latlngs, { color: '#ffa502', weight: 2, fillOpacity: 0.1 }).addTo(map);
+    const centroid = centroidOf(vertices);
+    const centroidMarker = L.marker(localToLatLng(centroid.x, centroid.y), {
+        icon: stepIcon(missionSteps.length + 1),
+    }).addTo(map);
+    return {
+        kind: 'SCAN_AREA', vertices: vertices, altitude_m: altitude_m, pattern: pattern,
+        spacing_m: spacing_m, target_class: target_class, on_detect: on_detect,
+        polygon: polygon, centroidMarker: centroidMarker,
+    };
+}
+
+function addAreaDraftVertex(latlng) {
+    const local = latLngToLocal(latlng.lat, latlng.lng);
+    const marker = L.marker(latlng, { icon: stepIcon(areaDraftVertices.length + 1) }).addTo(map);
+    areaDraftVertices.push({ x: local.x, y: local.y, marker: marker });
+
+    const latlngs = areaDraftVertices.map(v => v.marker.getLatLng());
+    if (areaDraftPolygon) {
+        areaDraftPolygon.setLatLngs(latlngs);
+    } else {
+        areaDraftPolygon = L.polygon(latlngs, { color: '#ffa502', weight: 2, fillOpacity: 0.1 }).addTo(map);
     }
+    areaFormCount.innerText = `${areaDraftVertices.length} köşe seçildi`;
+    areaFormComplete.disabled = areaDraftVertices.length < 3;
+}
+
+// --- Removing/reordering steps -------------------------------------------
+function removeStepLayers(step) {
+    if (step.marker) map.removeLayer(step.marker);
+    if (step.polygon) map.removeLayer(step.polygon);
+    if (step.centroidMarker) map.removeLayer(step.centroidMarker);
+}
+
+function removeStep(index) {
+    removeStepLayers(missionSteps[index]);
+    missionSteps.splice(index, 1);
+    renderAll();
+}
+
+function moveStep(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= missionSteps.length) return;
+    const tmp = missionSteps[index];
+    missionSteps[index] = missionSteps[target];
+    missionSteps[target] = tmp;
+    renderAll();
+}
+
+function editStep(index) {
+    const step = missionSteps[index];
+    if (step.kind === 'GOTO_POINT') step.marker.openPopup();
+    else if (step.kind === 'HOLD') openHoldFormForEdit(index);
+    else if (step.kind === 'SCAN_AREA') openAreaFormForEdit(index);
+}
+
+function clearAllSteps() {
+    missionSteps.forEach(removeStepLayers);
+    missionSteps = [];
+    renderAll();
+}
+
+// --- Rendering ------------------------------------------------------------
+function stepPosition(step) {
+    if (step.kind === 'GOTO_POINT') return step.marker.getLatLng();
+    if (step.kind === 'SCAN_AREA') return step.centroidMarker.getLatLng();
+    return null; // HOLD has no map position of its own
+}
+
+function renumberMapLabels() {
+    missionSteps.forEach((step, idx) => {
+        if (step.kind === 'GOTO_POINT') step.marker.setIcon(stepIcon(idx + 1));
+        else if (step.kind === 'SCAN_AREA') step.centroidMarker.setIcon(stepIcon(idx + 1));
+    });
+}
+
+function rebuildMissionPolyline() {
+    if (missionPolyline) {
+        map.removeLayer(missionPolyline);
+        missionPolyline = null;
+    }
+    const positions = missionSteps.map(stepPosition).filter(Boolean);
+    if (positions.length >= 2) {
+        missionPolyline = L.polyline(positions, { color: '#40e0d0', weight: 2, dashArray: '4 4' }).addTo(map);
+    }
+}
+
+function summarizeStep(step) {
+    if (step.kind === 'GOTO_POINT') {
+        return `📍 Nokta (${step.x.toFixed(1)}, ${step.y.toFixed(1)}) — ${actionLabel(step.action)}`;
+    }
+    if (step.kind === 'HOLD') {
+        const bits = [`${step.duration_s.toFixed(0)}sn bekle`];
+        if (step.target_class) bits.push(`hedef: ${step.target_class}`);
+        return `⏱️ ${bits.join(', ')}`;
+    }
+    if (step.kind === 'SCAN_AREA') {
+        const bits = [`${step.vertices.length} köşe`, patternLabel(step.pattern)];
+        if (step.target_class) bits.push(`hedef: ${step.target_class}`);
+        bits.push(step.on_detect === 'FOLLOW' ? 'tespitte: takip (yakında)' : 'tespitte: kamikaze');
+        return `🗺️ Alan — ${bits.join(', ')}`;
+    }
+    return '';
+}
+
+function renderStepList() {
+    stepListEl.innerHTML = '';
+    if (missionSteps.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'mission-step-empty';
+        empty.innerText = 'Henüz adım eklenmedi. Haritadan nokta/alan ekleyin veya bir bekleme adımı oluşturun.';
+        stepListEl.appendChild(empty);
+        return;
+    }
+    missionSteps.forEach((step, idx) => {
+        const card = document.createElement('div');
+        card.className = 'mission-step-card';
+        card.innerHTML = `
+            <span class="mission-step-index">${idx + 1}</span>
+            <span class="mission-step-summary">${summarizeStep(step)}</span>
+            <span class="mission-step-controls">
+                <button class="step-btn" title="Yukarı taşı">▲</button>
+                <button class="step-btn" title="Aşağı taşı">▼</button>
+                <button class="step-btn" title="Düzenle">✎</button>
+                <button class="step-btn" title="Sil">🗑</button>
+            </span>
+        `;
+        const [upBtn, downBtn, editBtn, removeBtn] = card.querySelectorAll('.step-btn');
+        upBtn.addEventListener('click', () => moveStep(idx, -1));
+        downBtn.addEventListener('click', () => moveStep(idx, 1));
+        editBtn.addEventListener('click', () => editStep(idx));
+        removeBtn.addEventListener('click', () => removeStep(idx));
+        stepListEl.appendChild(card);
+    });
+}
+
+function renderAll() {
+    renumberMapLabels();
+    rebuildMissionPolyline();
+    renderStepList();
+    missionSendBtn.disabled = missionSteps.length === 0;
+    missionClearBtn.disabled = missionSteps.length === 0;
+}
+
+// --- Sending ----------------------------------------------------------
+function stepToWire(step) {
+    if (step.kind === 'GOTO_POINT') {
+        return { kind: 'GOTO_POINT', params: { x: step.x, y: step.y, z: step.z, action: step.action } };
+    }
+    if (step.kind === 'HOLD') {
+        return { kind: 'HOLD', params: { duration_s: step.duration_s, target_class: step.target_class } };
+    }
+    // SCAN_AREA
+    const params = {
+        vertices: step.vertices,
+        altitude_m: step.altitude_m,
+        pattern: step.pattern,
+        target_class: step.target_class,
+        on_detect: step.on_detect,
+    };
+    if (step.pattern === 'COVERAGE') params.spacing_m = step.spacing_m;
+    return { kind: 'SCAN_AREA', params: params };
+}
+
+// --- Event wiring -------------------------------------------------------
+map.on('click', function(e) {
+    if (gotoModeActive) addGotoPointStep(e.latlng);
+    else if (areaModeActive) addAreaDraftVertex(e.latlng);
+});
+
+gotoToggleBtn.addEventListener('click', function() {
+    setGotoMode(!gotoModeActive);
 });
 
 areaToggleBtn.addEventListener('click', function() {
     setAreaMode(!areaModeActive);
 });
 
-areaTargetClassSelect.addEventListener('change', function() {
-    areaTargetClassCustom.hidden = areaTargetClassSelect.value !== '__custom__';
+areaFormPattern.addEventListener('change', function() {
+    areaFormSpacingWrap.hidden = areaFormPattern.value !== 'COVERAGE';
 });
 
-areaSendBtn.addEventListener('click', function() {
-    if (areaVertices.length < 3) return;
-    const targetClass = areaTargetClassSelect.value === '__custom__'
-        ? areaTargetClassCustom.value.trim()
-        : areaTargetClassSelect.value;
-    if (!targetClass) return;
+areaFormTargetClass.addEventListener('change', function() {
+    areaFormTargetClassCustom.hidden = areaFormTargetClass.value !== '__custom__';
+});
 
-    const vertices = areaVertices.map(v => ({ x: v.x, y: v.y }));
-    const altitude = lastTelemetry ? lastTelemetry.altitude : 5.0;
-    ws.send(JSON.stringify({
-        type: 'area_mission',
-        vertices: vertices,
-        target_class: targetClass,
-        altitude_m: altitude,
-    }));
-    addMessage(`${vertices.length} köşeli alan gönderildi, hedef: ${targetClass}.`, 'user');
-    clearAreaVertices();
+areaFormCancel.addEventListener('click', function() {
+    if (editingAreaIndex !== null) {
+        editingAreaIndex = null;
+        areaFormComplete.innerText = 'Alanı Tamamla';
+        areaFormBar.hidden = true;
+    } else {
+        setAreaMode(false);
+    }
+});
+
+areaFormComplete.addEventListener('click', function() {
+    if (editingAreaIndex !== null) {
+        const step = missionSteps[editingAreaIndex];
+        step.pattern = areaFormPattern.value;
+        step.spacing_m = step.pattern === 'COVERAGE' ? parseFloat(areaFormSpacing.value) : null;
+        step.target_class = readTargetClass(areaFormTargetClass, areaFormTargetClassCustom) || null;
+        step.on_detect = areaFormOnDetect.value;
+        editingAreaIndex = null;
+        areaFormComplete.innerText = 'Alanı Tamamla';
+        areaFormBar.hidden = true;
+        renderAll();
+        return;
+    }
+
+    if (areaDraftVertices.length < 3) return;
+    const vertices = areaDraftVertices.map(v => ({ x: v.x, y: v.y }));
+    const pattern = areaFormPattern.value;
+    const spacing_m = pattern === 'COVERAGE' ? parseFloat(areaFormSpacing.value) : null;
+    const target_class = readTargetClass(areaFormTargetClass, areaFormTargetClassCustom) || null;
+    const on_detect = areaFormOnDetect.value;
+    const altitude_m = lastTelemetry ? lastTelemetry.altitude : 5.0;
+
+    // Discard the draft's numbered vertex markers + polygon; createScanAreaStep draws
+    // this step's own persistent polygon + centroid marker in their place.
+    clearAreaDraft();
+    missionSteps.push(createScanAreaStep(vertices, altitude_m, pattern, spacing_m, target_class, on_detect));
     setAreaMode(false);
+    renderAll();
 });
 
-areaClearBtn.addEventListener('click', clearAreaVertices);
+holdToggleBtn.addEventListener('click', function() {
+    if (!holdFormBar.hidden && editingHoldIndex === null) {
+        cancelHoldForm();
+    } else {
+        openHoldFormForNew();
+    }
+});
+
+holdFormTargetClass.addEventListener('change', function() {
+    holdFormTargetClassCustom.hidden = holdFormTargetClass.value !== '__custom__';
+});
+
+holdFormCancel.addEventListener('click', cancelHoldForm);
+
+holdFormAdd.addEventListener('click', function() {
+    const duration_s = parseFloat(holdFormDuration.value);
+    if (!duration_s || duration_s <= 0) return;
+    const target_class = readTargetClass(holdFormTargetClass, holdFormTargetClassCustom) || null;
+
+    if (editingHoldIndex !== null) {
+        const step = missionSteps[editingHoldIndex];
+        step.duration_s = duration_s;
+        step.target_class = target_class;
+    } else {
+        missionSteps.push({ kind: 'HOLD', duration_s: duration_s, target_class: target_class });
+    }
+    cancelHoldForm();
+    renderAll();
+});
+
+// --- Reloading a previously-sent mission from the chat log ---------------
+// wireStep shape here is exactly stepToWire()'s output ({kind, params}) -- sufficient
+// to fully reconstruct live steps (and their map layers) via
+// createGotoPointStep/createScanAreaStep, the same helpers fresh map clicks use.
+function loadMissionFromWire(wireSteps) {
+    clearAllSteps();
+    wireSteps.forEach(function(wireStep) {
+        const p = wireStep.params;
+        if (wireStep.kind === 'GOTO_POINT') {
+            missionSteps.push(createGotoPointStep(p.x, p.y, p.z, p.action));
+        } else if (wireStep.kind === 'HOLD') {
+            missionSteps.push({ kind: 'HOLD', duration_s: p.duration_s, target_class: p.target_class });
+        } else if (wireStep.kind === 'SCAN_AREA') {
+            missionSteps.push(
+                createScanAreaStep(p.vertices, p.altitude_m, p.pattern, p.spacing_m, p.target_class, p.on_detect)
+            );
+        }
+    });
+    renderAll();
+}
+
+// A sent-mission chat entry doubles as a "load this back into the builder" button --
+// click it to restore those exact steps for further editing/resending.
+function addMissionSentMessage(wireSteps) {
+    const div = document.createElement('div');
+    div.className = 'message user mission-log-entry';
+    div.innerText = `${wireSteps.length} adımlı görev gönderildi. (düzenlemek için tıkla)`;
+    div.title = 'Bu görevi düzenleme paneline geri yükle';
+    div.addEventListener('click', function() {
+        loadMissionFromWire(wireSteps);
+    });
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+missionSendBtn.addEventListener('click', function() {
+    if (missionSteps.length === 0) return;
+    const steps = missionSteps.map(stepToWire);
+    ws.send(JSON.stringify({ type: 'mission', steps: steps }));
+    addMissionSentMessage(steps);
+    stepStatusEl.innerText = 'Görev çalışıyor…';
+    clearAllSteps();
+});
+
+missionClearBtn.addEventListener('click', clearAllSteps);
+
+renderAll();

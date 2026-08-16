@@ -16,9 +16,10 @@ from mavros_msgs.msg import State
 from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
 from sensor_msgs.msg import CompressedImage
 
-from mission_planner import manual_plan
+from mission_planner import mission_schema
 from mission_planner.executor import ExecutionError, PlanExecutor, UnsupportedInstructionError
 from mission_planner.llm_provider import RuleBasedLLMProvider
+from mission_planner.mission_compiler import UnsupportedMissionStepError, compile_mission
 from mission_planner.planner import MissionPlanner, PlannerError
 from mission_planner.ros_bridge import GCSNodeCommandAdapter
 from mission_planner.ros_bridge_px4_native import Px4NativeCommandAdapter
@@ -140,37 +141,26 @@ class GCSServerNode(Node):
             )
         return self._execute_plan_and_reply(plan)
 
-    def handle_waypoint_mission(self, points):
-        """Structured (non-text) mission input from the GCS web map's click-to-waypoint
-        UI -- a list of {"x": .., "y": .., "z": ..} local-frame points. Bypasses the
-        LLM/rule-based text pipeline entirely (see mission_planner/manual_plan.py); this
-        is the "manual control" path that stays available independent of whichever
+    def handle_mission(self, steps):
+        """Structured (non-text) mission input from the GCS web map's unified
+        mission-builder panel -- an ordered list of step dicts
+        (``{"kind": "GOTO_POINT"|"HOLD"|"SCAN_AREA", "params": {...}}``, see
+        mission_planner/mission_schema.py). Bypasses the LLM/rule-based text pipeline
+        entirely (mission_schema.parse_mission_steps -> mission_compiler.compile_mission);
+        this is the "manual control" path that stays available independent of whichever
         LLMProvider handle_chat_command is using. Same synchronous / never-raises /
         run-in-executor contract as handle_chat_command -- see that method's docstring.
         """
         try:
-            plan = manual_plan.build_plan_from_points(points)
-        except SchemaError as exc:
-            self.get_logger().warning(f"Waypoint mission could not be built: {exc}")
-            return f"Rota oluşturulamadı: {exc} / Could not build route: {exc}"
-        return self._execute_plan_and_reply(plan)
-
-    def handle_area_mission(self, vertices, target_class, altitude_m):
-        """Structured (non-text) mission input from the GCS web map's "Alan Belirle"
-        (define area) tool -- a drawn polygon plus a chosen detection target class.
-        Same manual-control-path shape as handle_waypoint_mission (see
-        mission_planner/manual_plan.py's build_plan_from_area); same synchronous /
-        never-raises / run-in-executor contract as handle_chat_command.
-        """
-        try:
-            plan = manual_plan.build_plan_from_area(vertices, target_class, altitude_m)
-        except SchemaError as exc:
-            self.get_logger().warning(f"Area mission could not be built: {exc}")
-            return f"Alan görevi oluşturulamadı: {exc} / Could not build area mission: {exc}"
+            mission_steps = mission_schema.parse_mission_steps(steps)
+            plan = compile_mission(mission_steps)
+        except (SchemaError, UnsupportedMissionStepError) as exc:
+            self.get_logger().warning(f"Mission could not be built: {exc}")
+            return f"Görev oluşturulamadı: {exc} / Could not build mission: {exc}"
         return self._execute_plan_and_reply(plan)
 
     def _execute_plan_and_reply(self, plan: MissionPlan) -> str:
-        """Shared by handle_chat_command and handle_waypoint_mission: execute an
+        """Shared by handle_chat_command and handle_mission: execute an
         already-validated plan and compose the operator-facing reply, regardless of
         which path produced the plan."""
         try:
@@ -247,32 +237,21 @@ async def websocket_endpoint(websocket: WebSocket):
                 except Exception:
                     ros_node.get_logger().exception("Unexpected error handling chat command")
                     reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
-            elif msg.get("type") == "waypoint_mission":
-                # Map-click-driven mission (manual control path) -- same non-blocking
-                # treatment as chat, same reply channel so the existing chat log
-                # doubles as the mission log for free.
+            elif msg.get("type") == "mission":
+                # Map-built mission (manual control path, an ordered list of
+                # GOTO_POINT/HOLD/SCAN_AREA steps) -- same non-blocking treatment as
+                # chat, same reply channel so the existing chat log doubles as the
+                # mission log for free. A coverage-pattern SCAN_AREA step can take a
+                # while to fly (WAYPOINT_SEQUENCE blocks until each point is reached),
+                # so this reply may arrive well after the mission was sent -- see
+                # ROADMAP.md for the known "no progress streaming yet" UX gap.
                 try:
                     loop = asyncio.get_running_loop()
                     reply = await loop.run_in_executor(
-                        None, ros_node.handle_waypoint_mission, msg.get("points", [])
+                        None, ros_node.handle_mission, msg.get("steps", [])
                     )
                 except Exception:
-                    ros_node.get_logger().exception("Unexpected error handling waypoint mission")
-                    reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
-            elif msg.get("type") == "area_mission":
-                # Map-drawn-area-driven mission (manual control path) -- same treatment
-                # as chat/waypoint_mission above.
-                try:
-                    loop = asyncio.get_running_loop()
-                    reply = await loop.run_in_executor(
-                        None,
-                        ros_node.handle_area_mission,
-                        msg.get("vertices", []),
-                        msg.get("target_class", ""),
-                        msg.get("altitude_m", 5.0),
-                    )
-                except Exception:
-                    ros_node.get_logger().exception("Unexpected error handling area mission")
+                    ros_node.get_logger().exception("Unexpected error handling mission")
                     reply = "Bir hata oluştu, lütfen tekrar deneyin. / An error occurred, please try again."
             if reply is not None:
                 await websocket.send_text(json.dumps({

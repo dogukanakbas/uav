@@ -41,6 +41,10 @@ class InstructionType(str, Enum):
     TRACK = "TRACK"
     KAMIKAZE = "KAMIKAZE"
     DETECT_OBJECT = "DETECT_OBJECT"
+    HOLD = "HOLD"  # block for a fixed duration, holding the last commanded position
+    WAYPOINT_SEQUENCE = "WAYPOINT_SEQUENCE"  # fly an ordered list of points, waiting for
+    # arrival between each -- the real execution primitive behind SCAN_AREA coverage
+    # patterns, see mission_compiler.py and waypoint_follower.py.
     CLARIFY = "CLARIFY"  # pseudo-instruction: no ROS effect, `reply` asks the operator to rephrase
 
     # --- Reserved for later phases: schema-valid, executor raises UnsupportedInstructionError ---
@@ -68,6 +72,8 @@ IMPLEMENTED_TYPES: frozenset[InstructionType] = frozenset(
         InstructionType.TRACK,
         InstructionType.KAMIKAZE,
         InstructionType.DETECT_OBJECT,
+        InstructionType.HOLD,
+        InstructionType.WAYPOINT_SEQUENCE,
         InstructionType.CLARIFY,
     }
 )
@@ -88,6 +94,22 @@ MAX_ABS_COORD_M = 1000.0
 
 #: SCAN_AREA needs at least a triangle -- fewer points isn't an area.
 MIN_SCAN_AREA_VERTICES = 3
+
+#: HOLD's sanity ceiling -- 10 minutes, matching the longest hold anyone has actually
+#: asked for so far. Not a real endurance limit, just a hallucinating-LLM/misclick guard
+#: like the other bounds in this module.
+MAX_HOLD_SECONDS = 600.0
+
+#: WAYPOINT_SEQUENCE sanity ceiling -- guards against a coverage pattern generated from a
+#: huge or misclicked polygon with very fine spacing turning into an unbounded flight
+#: plan. mission_compiler.py enforces this after generating a pattern's points.
+MAX_WAYPOINTS_PER_SEQUENCE = 150
+
+#: Defaults mission_compiler.py uses when compiling a SCAN_AREA step's WAYPOINT_SEQUENCE
+#: -- how close counts as "arrived," and how long to wait for one waypoint before giving
+#: up on it and moving to the next (see waypoint_follower.follow_waypoints).
+DEFAULT_ARRIVAL_TOLERANCE_M = 1.5
+DEFAULT_PER_POINT_TIMEOUT_S = 30.0
 
 #: Altitude used for a TAKEOFF instruction when the operator's command doesn't name
 #: one explicitly (e.g. "kalkis yap" / "take off" with no number). Shared by
@@ -198,6 +220,50 @@ def _validate_scan_area(params: Mapping[str, Any]) -> None:
         )
 
 
+def _validate_hold(params: Mapping[str, Any]) -> None:
+    _require_exact_keys(InstructionType.HOLD, params, {"duration_s"})
+    duration_s = _require_numeric(params, "duration_s")
+    if not (0.0 < duration_s <= MAX_HOLD_SECONDS):
+        raise SchemaError(f"HOLD params.duration_s must be in (0, {MAX_HOLD_SECONDS}], got {duration_s}")
+
+
+def _validate_waypoint_sequence(params: Mapping[str, Any]) -> None:
+    _require_exact_keys(
+        InstructionType.WAYPOINT_SEQUENCE, params, {"points", "arrival_tolerance_m", "per_point_timeout_s"}
+    )
+
+    points = params.get("points")
+    if not isinstance(points, list) or not (2 <= len(points) <= MAX_WAYPOINTS_PER_SEQUENCE):
+        raise SchemaError(
+            f"WAYPOINT_SEQUENCE params.points must be a list of 2-{MAX_WAYPOINTS_PER_SEQUENCE} "
+            f"points, got {points!r}"
+        )
+    for index, point in enumerate(points):
+        if not isinstance(point, Mapping) or set(point.keys()) != {"x_m", "y_m", "z_m"}:
+            raise SchemaError(
+                f"WAYPOINT_SEQUENCE params.points[{index}] must be an object with exactly "
+                f"x_m/y_m/z_m, got {point!r}"
+            )
+        for key in ("x_m", "y_m", "z_m"):
+            value = _require_numeric(point, key)
+            if abs(value) > MAX_ABS_COORD_M:
+                raise SchemaError(
+                    f"WAYPOINT_SEQUENCE params.points[{index}].{key} exceeds the "
+                    f"{MAX_ABS_COORD_M}m sanity bound, got {value}"
+                )
+
+    arrival_tolerance_m = _require_numeric(params, "arrival_tolerance_m")
+    if arrival_tolerance_m <= 0.0:
+        raise SchemaError(
+            f"WAYPOINT_SEQUENCE params.arrival_tolerance_m must be positive, got {arrival_tolerance_m}"
+        )
+    per_point_timeout_s = _require_numeric(params, "per_point_timeout_s")
+    if per_point_timeout_s <= 0.0:
+        raise SchemaError(
+            f"WAYPOINT_SEQUENCE params.per_point_timeout_s must be positive, got {per_point_timeout_s}"
+        )
+
+
 def _validate_empty_params(instr_type: InstructionType) -> Callable[[Mapping[str, Any]], None]:
     def _validate(params: Mapping[str, Any]) -> None:
         _require_exact_keys(instr_type, params, set())
@@ -219,6 +285,8 @@ _PARAM_VALIDATORS: dict[InstructionType, Callable[[Mapping[str, Any]], None]] = 
     InstructionType.TRACK: _validate_empty_params(InstructionType.TRACK),
     InstructionType.KAMIKAZE: _validate_empty_params(InstructionType.KAMIKAZE),
     InstructionType.DETECT_OBJECT: _validate_detect_object,
+    InstructionType.HOLD: _validate_hold,
+    InstructionType.WAYPOINT_SEQUENCE: _validate_waypoint_sequence,
     InstructionType.CLARIFY: _validate_empty_params(InstructionType.CLARIFY),
 }
 

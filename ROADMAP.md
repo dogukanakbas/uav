@@ -112,6 +112,48 @@ autonomous navigation without reworking the planner (see `mission_planner/README
       whoever builds it next. Note: "drone" is not a standard COCO class — requesting it
       logs a warning and leaves detection unchanged; reliable drone-detection needs a
       custom-trained model, a product decision, not something faked here.
+      **Superseded by the next bullet** -- its two separate, disconnected map paths
+      (points-only, area-only) were replaced by one unified ordered mission builder.
+- [x] **Rich ordered mission builder: steps, hold/scan, real area-coverage flight.**
+      Replaces the previous points/area map tools with one unified, ordered list of
+      mission **steps** (`GOTO_POINT` / `HOLD` / `SCAN_AREA`), each carrying real
+      params instead of just a point: `GOTO_POINT` keeps the per-point action from
+      before; `HOLD` is "wait here N seconds, optionally scanning for a target class"
+      (real -- the drone genuinely blocks that long); `SCAN_AREA` now picks a coverage
+      strategy (`perimeter` = tour the corners, `coverage` = full lawnmower sweep at a
+      given row spacing), a target class, and an on-detection reaction. A new
+      `mission_planner/mission_schema.py` (rich, operator-facing step vocabulary) +
+      `mission_planner/mission_compiler.py` (the "PX4 doesn't understand actions, only
+      commands" translator) compile each step down into the existing low-level
+      `MissionPlan`/`Instruction` format unchanged -- `PlanExecutor`,
+      `DroneCommandPort`, both adapters, and the chat/LLM path are untouched at that
+      layer, so nothing about the "Team boundary" split above moved.
+      **The actual unlock**: `SCAN_AREA` no longer just transmits a polygon -- two new
+      low-level instructions, `WAYPOINT_SEQUENCE` and `HOLD`, plus a new
+      `mission_planner/waypoint_follower.py` (rclpy-free, unit-tested) that
+      *sequences* multiple `goto_absolute` calls with real arrival polling
+      (`get_local_position()` against each point, with a per-point timeout so one
+      stuck waypoint can't hang a whole mission), mean a `coverage`-pattern
+      `SCAN_AREA` step now compiles into a real, flyable sequence of waypoints
+      (`mission_planner/coverage_pattern.py`, pure/tested geometry: corner tour or
+      boustrophedon lawnmower sweep) -- built entirely inside `mission_planner/`, zero
+      changes to `mpc_python_node.py`'s state machine on either flight stack. Honestly
+      still not everything: `SCAN_AREA`'s `on_detect: "KAMIKAZE"` (the default) relies
+      on `yolo_target_tracker.py`'s existing SCAN->KAMIKAZE auto-escalation --
+      `on_detect: "FOLLOW"` (bounded pursuit) raises a clear
+      `UnsupportedMissionStepError`, same reserved status as before. (`HOLD` briefly
+      had a `rotate_deg` "360 derece dön" param -- removed a pass later, see item 3b
+      below, since there was no in-place-yaw primitive to back it and it wasn't worth
+      keeping as an unimplemented placeholder.)
+      GCS web map rebuilt to match: one ordered step-list panel (add point/area/hold
+      steps from the map or an inline form, reorder up/down, edit, remove, then send
+      the whole ordered mission at once) replaces the old two-separate-toggle UI; one
+      `{"type": "mission", "steps": [...]}` WS message replaces the previous
+      `waypoint_mission`/`area_mission` messages. `mission_planner/manual_plan.py` (the
+      previous pass's points/area builder) is deleted, fully superseded.
+      **Not verified against a real drone or the GCS UI end-to-end** -- built and
+      unit-tested locally (`waypoint_follower`'s arrival-polling logic is tested with
+      injected fake clock/sleep, not real timing); see "Not done yet" below.
 
 ## Not done yet — next steps, roughly in order
 
@@ -123,23 +165,44 @@ autonomous navigation without reworking the planner (see `mission_planner/README
    target it picked, confirm the drone's odometry actually moves toward it. Then widen scope:
    multi-drone target selection, `TAKEOFF`/`LAND` equivalents if still wanted once the
    teammate's autonomy work has landed.
-3. **Remaining reserved instruction types** (`FOLLOW_OBJECT`, `AUTONOMOUS_NAV` — schema-ready,
-   executor still raises `UnsupportedInstructionError`; `DETECT_OBJECT`/`SCAN_AREA` are done,
-   see below). `FOLLOW_OBJECT`'s intended params are already documented as a comment in
-   `schema.py`. Both need either PX4-native autonomy work to land first, or a node-level
+3. **Remaining reserved behavior**: `FOLLOW_OBJECT`/`AUTONOMOUS_NAV` (schema-ready,
+   executor still raises `UnsupportedInstructionError`) and `SCAN_AREA`'s
+   `on_detect: "FOLLOW"` (mission_compiler.py raises `UnsupportedMissionStepError`).
+   `FOLLOW_OBJECT`'s intended params are already documented as a comment in
+   `schema.py`. Needs either PX4-native autonomy work to land first, or a node-level
    design decision (reactive, like the existing `SCAN → KAMIKAZE` auto-escalation in
    `yolo_target_tracker.py`) about where "pursue, but abandon and resume scanning once the
    target leaves the area" actually lives — flight-control territory, see "Team boundary".
+3b. **In-place yaw rotation during `HOLD`** ("360° dön") — deliberately **removed**
+   rather than kept as a stored-but-unenforced param (was `HOLD.rotate_deg`, dropped
+   the pass after it was added): not worth carrying dead weight in the schema/UI for a
+   capability with no flight primitive behind it. `mpc_python_node.py` always points
+   its nose along the velocity vector and has no "rotate in place" command.
+   Flight-control territory, see "Team boundary" — if a real yaw-setpoint command is
+   ever added there, this is a small, self-contained schema/compiler/UI addition to
+   bring back, not a redesign.
+3c. **Live mission progress streaming to the UI.** `WAYPOINT_SEQUENCE`/`HOLD` block until
+   the whole step finishes before `handle_mission` returns its one reply, so a long
+   coverage-pattern mission leaves the operator with no feedback ("Görev çalışıyor…")
+   until it's entirely done. A per-waypoint-reached / per-step-started push over the
+   existing `chat_reply` WS channel (or a new one) would fix this — not done yet, a
+   known UX gap named honestly rather than left silent.
+3d. **Chat/LLM grammar for `HOLD`/`SCAN_AREA`.** `RuleBasedLLMProvider`'s regex/keyword
+   interpreter was not extended this pass to recognize "10 dakika bekle" or area/pattern
+   language from free text — area definition is inherently spatial (map-only makes
+   sense), but a simple "N dakika/saniye bekle" → `HOLD` recognizer would be a small,
+   valuable follow-up.
 4. **Pick and wire a real LLM provider.** Still deliberately deferred — see
    `mission_planner/README.md`, "Adding a real LLM provider". `RuleBasedLLMProvider` is the
    only one that exists today.
 5. **Get the security/launch-script fixes onto the server properly** once step 1 (git) is
    sorted — right now they're only applied as manually-verified in-place patches, not through
    a real deploy/merge process.
-6. **Map-based mission assignment, Phase 1 — remaining basic-task-richness items.**
-   Per-point action selection is done (see below). Still open: a confirm-before-execute step
-   for map-drawn missions (misclicks are easy, especially for `KAMIKAZE`-per-point); point
-   reordering/undo in the UI (currently append-only, `Temizle` restarts from scratch).
+6. **Map-based mission assignment, Phase 1 — remaining basic-task-richness item.**
+   Per-point action selection, and step reordering/editing/removal in the UI, are done
+   (see the mission-builder bullet above). Still open: a confirm-before-execute step for
+   map-drawn missions (misclicks are easy, especially for a `GOTO_POINT` step's
+   `KAMIKAZE` action or a `SCAN_AREA` step's `on_detect: "KAMIKAZE"`).
 7. **Map-based mission assignment, Phase 2 — LLM + map hybrid.** Chat/LLM-driven plans render
    their points on the map for operator review before executing (this is where "manual control
    stays available even when the LLM is involved" really shows — LLM proposes, map displays,
@@ -147,10 +210,10 @@ autonomous navigation without reworking the planner (see `mission_planner/README
 8. **Map-based mission assignment, Phase 3 — "extreme" scenarios.** Multi-drone assignment from
    the map (different points/routes to different drones — depends on step 2, the PX4-native
    bridging work). Geofence/no-fly polygons drawn on the map, enforced as a plan-validation
-   step. **Real flight execution of `SCAN_AREA`'s drawn polygon** (a coverage/lawnmower
-   pattern bounded by it — today only the fixed-radius `SCAN` behavior actually flies).
-   Dynamic re-planning on detection events (ties to the still-reserved `FOLLOW_OBJECT`).
-   Autonomous route optimization (ties to reserved `AUTONOMOUS_NAV`).
+   step. Dynamic re-planning on detection events (ties to the still-reserved
+   `FOLLOW_OBJECT`). Autonomous route optimization (ties to reserved `AUTONOMOUS_NAV`).
+   Obstacle-aware coverage patterns (`coverage_pattern.py`'s lawnmower sweep today is a
+   plain scanline over the bounding box, not obstacle- or no-fly-zone-aware).
 
 ## Verifying things still work
 

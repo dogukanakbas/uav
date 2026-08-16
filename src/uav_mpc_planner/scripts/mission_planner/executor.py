@@ -30,8 +30,8 @@ class DroneCommandPort(Protocol):
     """The minimal capability surface a plan executor needs from a drone/GCS node.
 
     Intentionally narrow (interface segregation) -- a handler can reach exactly these
-    six operations, not a ``GCSServerNode``'s full surface (logger, raw ROS
-    publishers/subscriptions, telemetry dict, ...). Any object with these six methods
+    eleven operations, not a ``GCSServerNode``'s full surface (logger, raw ROS
+    publishers/subscriptions, telemetry dict, ...). Any object with these methods
     satisfies this Protocol structurally; no explicit inheritance required, which is
     what lets both the real ROS adapter (``ros_bridge.GCSNodeCommandAdapter``) and a
     plain in-memory test fake serve as the same role.
@@ -67,9 +67,23 @@ class DroneCommandPort(Protocol):
     def scan_area(self, vertices: Sequence[tuple[float, float]], altitude_m: float) -> None:
         """Record the area (local-frame polygon) a SCAN_AREA instruction should cover.
         Transmits the bounds for real, but does not itself fly a coverage pattern
-        respecting them -- no flight-control node consumes this yet on either stack, see
-        ROADMAP.md. Implementations should still also call set_mission_mode("SCAN") so
-        today's existing (unbounded) scan behavior engages."""
+        respecting them -- that's WAYPOINT_SEQUENCE's job (see mission_compiler.py,
+        which compiles a SCAN_AREA mission step into this instruction followed by a
+        WAYPOINT_SEQUENCE tracing the chosen pattern). Implementations should still also
+        call set_mission_mode("SCAN") so the existing SCAN behavior/vision escalation
+        engages."""
+
+    def goto_sequence(
+        self, points: Sequence[tuple[float, float, float]], arrival_tolerance_m: float, per_point_timeout_s: float
+    ) -> None:
+        """Fly to each point in order, waiting to arrive (within arrival_tolerance_m)
+        before advancing, or per_point_timeout_s elapsing (logged and skipped, not a
+        hard failure). The real execution primitive behind SCAN_AREA coverage patterns --
+        see waypoint_follower.follow_waypoints, which implementations should delegate to."""
+
+    def hold(self, duration_s: float) -> None:
+        """Block for duration_s seconds, holding whatever position was last commanded.
+        See waypoint_follower.hold."""
 
 
 InstructionHandler = Callable[[DroneCommandPort, Mapping[str, Any]], str]
@@ -143,6 +157,20 @@ def _handle_detect_object(drone: DroneCommandPort, params: Mapping[str, Any]) ->
     return f"DETECT_OBJECT: aranan hedef sınıfı '{target_class}' olarak ayarlandı."
 
 
+def _handle_hold(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    duration_s = float(params["duration_s"])
+    drone.hold(duration_s)
+    return f"HOLD: {duration_s:.0f} saniye pozisyonda beklendi."
+
+
+def _handle_waypoint_sequence(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
+    points = [(float(p["x_m"]), float(p["y_m"]), float(p["z_m"])) for p in params["points"]]
+    arrival_tolerance_m = float(params["arrival_tolerance_m"])
+    per_point_timeout_s = float(params["per_point_timeout_s"])
+    drone.goto_sequence(points, arrival_tolerance_m, per_point_timeout_s)
+    return f"WAYPOINT_SEQUENCE: {len(points)} noktalı rota tamamlandı."
+
+
 def _handle_track(drone: DroneCommandPort, params: Mapping[str, Any]) -> str:
     drone.set_mission_mode("TRACK")
     drone.set_flight_mode("OFFBOARD")
@@ -170,6 +198,8 @@ _DEFAULT_HANDLERS: dict[InstructionType, InstructionHandler] = {
     InstructionType.TRACK: _handle_track,
     InstructionType.KAMIKAZE: _handle_kamikaze,
     InstructionType.DETECT_OBJECT: _handle_detect_object,
+    InstructionType.HOLD: _handle_hold,
+    InstructionType.WAYPOINT_SEQUENCE: _handle_waypoint_sequence,
     InstructionType.CLARIFY: _handle_clarify,
 }
 

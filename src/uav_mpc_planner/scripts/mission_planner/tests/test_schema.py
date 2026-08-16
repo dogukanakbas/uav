@@ -102,6 +102,38 @@ class ParsePlanValidTests(unittest.TestCase):
         self.assertEqual(plan.instructions[0].type, InstructionType.SCAN_AREA)
         self.assertEqual(len(plan.instructions[0].params["vertices"]), 3)
 
+    def test_valid_hold_plan_parses(self):
+        plan = parse_plan(
+            {
+                "instructions": [{"type": "HOLD", "params": {"duration_s": 30.0}}],
+                "reply": "Beklemede.",
+            }
+        )
+        self.assertEqual(plan.instructions[0].type, InstructionType.HOLD)
+        self.assertEqual(plan.instructions[0].params, {"duration_s": 30.0})
+
+    def test_valid_waypoint_sequence_plan_parses(self):
+        plan = parse_plan(
+            {
+                "instructions": [
+                    {
+                        "type": "WAYPOINT_SEQUENCE",
+                        "params": {
+                            "points": [
+                                {"x_m": 0.0, "y_m": 0.0, "z_m": 5.0},
+                                {"x_m": 1.0, "y_m": 0.0, "z_m": 5.0},
+                            ],
+                            "arrival_tolerance_m": 1.5,
+                            "per_point_timeout_s": 30.0,
+                        },
+                    }
+                ],
+                "reply": "Rota uçuluyor.",
+            }
+        )
+        self.assertEqual(plan.instructions[0].type, InstructionType.WAYPOINT_SEQUENCE)
+        self.assertEqual(len(plan.instructions[0].params["points"]), 2)
+
     def test_reserved_type_is_schema_valid(self):
         # The schema layer doesn't know "not yet implemented" -- that's the
         # executor's concern, not validation's.
@@ -207,6 +239,52 @@ class ParsePlanRejectionTests(unittest.TestCase):
                                     {"x_m": 1.0, "y_m": 0.0},
                                     {"x_m": 1.0, "y_m": 1.0},
                                 ]
+                            },
+                        }
+                    ],
+                    "reply": "no",
+                }
+            )
+
+    def test_hold_duration_out_of_bounds_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan({"instructions": [{"type": "HOLD", "params": {"duration_s": 0.0}}], "reply": "no"})
+
+    def test_hold_duration_over_max_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan({"instructions": [{"type": "HOLD", "params": {"duration_s": 601.0}}], "reply": "no"})
+
+    def test_waypoint_sequence_too_few_points_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {
+                            "type": "WAYPOINT_SEQUENCE",
+                            "params": {
+                                "points": [{"x_m": 0.0, "y_m": 0.0, "z_m": 5.0}],
+                                "arrival_tolerance_m": 1.5,
+                                "per_point_timeout_s": 30.0,
+                            },
+                        }
+                    ],
+                    "reply": "no",
+                }
+            )
+
+    def test_waypoint_sequence_missing_timeout_rejected(self):
+        with self.assertRaises(SchemaError):
+            parse_plan(
+                {
+                    "instructions": [
+                        {
+                            "type": "WAYPOINT_SEQUENCE",
+                            "params": {
+                                "points": [
+                                    {"x_m": 0.0, "y_m": 0.0, "z_m": 5.0},
+                                    {"x_m": 1.0, "y_m": 0.0, "z_m": 5.0},
+                                ],
+                                "arrival_tolerance_m": 1.5,
                             },
                         }
                     ],

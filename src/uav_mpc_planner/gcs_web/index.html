@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SMART GCS - Advanced Tactical Interface</title>
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
     
     <!-- Leaflet.js for Map -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -61,29 +61,81 @@
                 <div class="panel-header">
                     <i class="fa-solid fa-map-location-dot"></i>
                     <h2>STRATEGIC MAP</h2>
-                    <button id="map-mission-toggle" class="map-toolbar-btn" title="Haritaya tıklayarak görev noktaları ekle">
-                        <i class="fa-solid fa-location-crosshairs"></i> Haritadan Görev Ata
+                    <button id="step-goto-toggle" class="map-toolbar-btn" title="Haritaya tıklayarak nokta adımı ekle">
+                        <i class="fa-solid fa-location-crosshairs"></i> Nokta Ekle
                     </button>
-                    <button id="map-area-toggle" class="map-toolbar-btn" title="Haritada bir alan (bölge) çiz">
-                        <i class="fa-solid fa-draw-polygon"></i> Alan Belirle
+                    <button id="step-area-toggle" class="map-toolbar-btn" title="Haritada bir alan (bölge) çiz">
+                        <i class="fa-solid fa-draw-polygon"></i> Alan Ekle
+                    </button>
+                    <button id="step-hold-toggle" class="map-toolbar-btn" title="Bekleme/tarama adımı ekle">
+                        <i class="fa-solid fa-hourglass-half"></i> Bekle/Tara Ekle
                     </button>
                 </div>
                 <div id="map"></div>
-                <div class="map-mission-bar" id="map-mission-bar" hidden>
-                    <span id="map-mission-count">0 nokta seçildi</span>
-                    <button id="map-mission-send" disabled>Gönder</button>
-                    <button id="map-mission-clear" disabled>Temizle</button>
+
+                <!-- Shown while drawing an area (step-area-toggle active): finish the
+                     polygon and choose its scan parameters before it becomes a step. -->
+                <div class="map-mission-bar" id="area-form-bar" hidden>
+                    <span id="area-form-count">0 köşe seçildi</span>
+                    <label>Desen
+                        <select id="area-form-pattern">
+                            <option value="PERIMETER">Sadece köşeleri tara</option>
+                            <option value="COVERAGE">Tüm alanı tara</option>
+                        </select>
+                    </label>
+                    <label id="area-form-spacing-wrap" hidden>Aralık (m)
+                        <input type="number" id="area-form-spacing" value="5" min="1" step="0.5" />
+                    </label>
+                    <label>Hedef
+                        <select id="area-form-target-class">
+                            <option value="">(hedefsiz)</option>
+                            <option value="person">İnsan</option>
+                            <option value="drone">Drone</option>
+                            <option value="__custom__">Diğer…</option>
+                        </select>
+                    </label>
+                    <input type="text" id="area-form-target-class-custom" placeholder="hedef sınıfı" hidden />
+                    <label>Tespit tepkisi
+                        <select id="area-form-on-detect">
+                            <option value="KAMIKAZE">Kamikaze (varsayılan)</option>
+                            <option value="FOLLOW">Takip Et (yakında)</option>
+                        </select>
+                    </label>
+                    <button id="area-form-complete" disabled>Alanı Tamamla</button>
+                    <button id="area-form-cancel">İptal</button>
                 </div>
-                <div class="map-mission-bar" id="map-area-bar" hidden>
-                    <span id="map-area-count">0 köşe seçildi</span>
-                    <select id="map-area-target-class">
-                        <option value="person">İnsan</option>
-                        <option value="drone">Drone</option>
-                        <option value="__custom__">Diğer…</option>
-                    </select>
-                    <input type="text" id="map-area-target-class-custom" placeholder="hedef sınıfı" hidden />
-                    <button id="map-area-send" disabled>Gönder</button>
-                    <button id="map-area-clear" disabled>Temizle</button>
+
+                <!-- Shown when step-hold-toggle is clicked: no map interaction needed. -->
+                <div class="map-mission-bar" id="hold-form-bar" hidden>
+                    <label>Süre (sn)
+                        <input type="number" id="hold-form-duration" value="60" min="1" max="600" step="1" />
+                    </label>
+                    <label>Hedef
+                        <select id="hold-form-target-class">
+                            <option value="">(hedefsiz)</option>
+                            <option value="person">İnsan</option>
+                            <option value="drone">Drone</option>
+                            <option value="__custom__">Diğer…</option>
+                        </select>
+                    </label>
+                    <input type="text" id="hold-form-target-class-custom" placeholder="hedef sınıfı" hidden />
+                    <button id="hold-form-add">Ekle</button>
+                    <button id="hold-form-cancel">İptal</button>
+                </div>
+            </div>
+
+            <div class="panel glass mission-step-panel">
+                <div class="panel-header">
+                    <i class="fa-solid fa-list-ol"></i>
+                    <h2>GÖREV ADIMLARI</h2>
+                    <span id="mission-step-status"></span>
+                </div>
+                <div id="mission-step-list" class="mission-step-list">
+                    <div class="mission-step-empty">Henüz adım eklenmedi. Haritadan nokta/alan ekleyin veya bir bekleme adımı oluşturun.</div>
+                </div>
+                <div class="mission-send-bar">
+                    <button id="mission-send" disabled><i class="fa-solid fa-rocket"></i> Görevi Gönder</button>
+                    <button id="mission-clear" disabled>Temizle</button>
                 </div>
             </div>
         </div>
@@ -108,6 +160,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=4"></script>
+    <script src="app.js?v=5"></script>
 </body>
 </html>

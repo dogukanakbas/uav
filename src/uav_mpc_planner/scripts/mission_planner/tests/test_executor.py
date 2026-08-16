@@ -46,6 +46,12 @@ class _FakeDrone:
     def scan_area(self, vertices, altitude_m):
         self._record("scan_area", vertices, altitude_m)
 
+    def goto_sequence(self, points, arrival_tolerance_m, per_point_timeout_s):
+        self._record("goto_sequence", points, arrival_tolerance_m, per_point_timeout_s)
+
+    def hold(self, duration_s):
+        self._record("hold", duration_s)
+
 
 def _plan(*instructions: Instruction) -> MissionPlan:
     return MissionPlan(instructions=tuple(instructions), reply="test plan")
@@ -109,6 +115,28 @@ class PlanExecutorTests(unittest.TestCase):
         scan_area_args = next(args for name, args in drone.calls if name == "scan_area")
         self.assertEqual(scan_area_args[0], [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
         self.assertEqual(scan_area_args[1], 5.0)
+
+    def test_hold_calls_drone_hold(self):
+        drone = _FakeDrone()
+        plan = _plan(Instruction(InstructionType.HOLD, {"duration_s": 30.0}))
+        PlanExecutor().execute(plan, drone)
+        self.assertIn(("hold", (30.0,)), drone.calls)
+
+    def test_waypoint_sequence_calls_goto_sequence(self):
+        drone = _FakeDrone()
+        points_params = [{"x_m": 0.0, "y_m": 0.0, "z_m": 5.0}, {"x_m": 1.0, "y_m": 0.0, "z_m": 5.0}]
+        plan = _plan(
+            Instruction(
+                InstructionType.WAYPOINT_SEQUENCE,
+                {"points": points_params, "arrival_tolerance_m": 1.5, "per_point_timeout_s": 30.0},
+            )
+        )
+        PlanExecutor().execute(plan, drone)
+
+        call_names = [name for name, _ in drone.calls]
+        self.assertIn("goto_sequence", call_names)
+        args = next(args for name, args in drone.calls if name == "goto_sequence")
+        self.assertEqual(args, ([(0.0, 0.0, 5.0), (1.0, 0.0, 5.0)], 1.5, 30.0))
 
     def test_follow_object_still_reserved(self):
         # Regression guard: DETECT_OBJECT/SCAN_AREA got real handlers this pass,

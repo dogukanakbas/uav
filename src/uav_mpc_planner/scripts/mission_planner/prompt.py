@@ -19,7 +19,9 @@ from .schema import (
     IMPLEMENTED_TYPES,
     MAX_ABS_COORD_M,
     MAX_GOTO_DELTA_M,
+    MAX_HOLD_SECONDS,
     MAX_TAKEOFF_ALTITUDE_M,
+    MAX_WAYPOINTS_PER_SEQUENCE,
     RESERVED_TYPES,
     InstructionType,
 )
@@ -50,6 +52,16 @@ _IMPLEMENTED_PARAM_DOCS: dict[InstructionType, str] = {
     InstructionType.TRACK: "{}",
     InstructionType.KAMIKAZE: "{}",
     InstructionType.DETECT_OBJECT: '{"target_class": string} (e.g. "person" -- what to look for while scanning)',
+    InstructionType.HOLD: (
+        f'{{"duration_s": number in (0, {MAX_HOLD_SECONDS}]}} '
+        "(block for that many seconds, holding the current position)"
+    ),
+    InstructionType.WAYPOINT_SEQUENCE: (
+        '{"points": [{"x_m": number, "y_m": number, "z_m": number}, ...] '
+        f'(2-{MAX_WAYPOINTS_PER_SEQUENCE} points), "arrival_tolerance_m": number, '
+        '"per_point_timeout_s": number} '
+        "(fly to each point in order, waiting to arrive before advancing)"
+    ),
     InstructionType.CLARIFY: "{}  (use this when the command is not understood; put the question in `reply`)",
 }
 

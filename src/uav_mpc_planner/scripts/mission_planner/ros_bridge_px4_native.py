@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Sequence
 from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from std_msgs.msg import String
 
+from . import waypoint_follower
+
 if TYPE_CHECKING:
     from rclpy.node import Node
 
@@ -118,6 +120,22 @@ class Px4NativeCommandAdapter:
             Point32(x=float(x), y=float(y), z=float(altitude_m)) for x, y in vertices
         ]
         self._scan_area_pub.publish(polygon)
+
+    def goto_sequence(
+        self, points: Sequence[tuple[float, float, float]], arrival_tolerance_m: float, per_point_timeout_s: float
+    ) -> None:
+        def _log_timeout(index: int, point: tuple[float, float, float]) -> None:
+            self._node.get_logger().warning(
+                f"goto_sequence({self._target_namespace}): waypoint {index} {point} not "
+                f"reached within {per_point_timeout_s}s -- moving on to the next point."
+            )
+
+        waypoint_follower.follow_waypoints(
+            self, points, arrival_tolerance_m, per_point_timeout_s, on_timeout=_log_timeout
+        )
+
+    def hold(self, duration_s: float) -> None:
+        waypoint_follower.hold(duration_s)
 
     def _publish_waypoint(self, x: float, y: float, z: float) -> None:
         waypoint = PoseStamped()

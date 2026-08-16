@@ -259,6 +259,17 @@ body {
 }
 .message.ai i { color: var(--accent); margin-right: 5px; }
 
+/* A sent-mission log entry doubles as a "load this mission back into the builder"
+   button -- see app.js's addMissionSentMessage()/loadMissionFromWire(). */
+.mission-log-entry {
+    cursor: pointer;
+    transition: 0.2s;
+}
+.mission-log-entry:hover {
+    border-color: var(--accent);
+    box-shadow: 0 0 10px var(--accent-glow);
+}
+
 .chat-input-area {
     display: flex;
     padding: 15px;
@@ -347,25 +358,151 @@ body {
     opacity: 0.4;
     cursor: not-allowed;
 }
-#map-mission-send:not(:disabled) {
+#mission-send:not(:disabled),
+#area-form-complete:not(:disabled),
+#hold-form-add {
     background: var(--accent);
     color: #000;
     border-color: var(--accent);
 }
-#map-mission-clear:not(:disabled):hover,
-#map-area-clear:not(:disabled):hover {
+#mission-clear:not(:disabled):hover,
+#area-form-cancel:hover,
+#hold-form-cancel:hover {
     border-color: var(--danger);
     color: var(--danger);
 }
 
 .map-mission-bar select,
-.map-mission-bar input[type="text"] {
+.map-mission-bar input[type="text"],
+.map-mission-bar input[type="number"] {
     background: rgba(255, 255, 255, 0.05);
     color: var(--text-primary);
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 6px;
     padding: 5px 10px;
     font-size: 0.75rem;
+}
+
+.map-mission-bar label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.map-mission-bar input[type="number"] {
+    width: 60px;
+}
+
+/* Unified mission-step builder (below the map) */
+.mission-step-panel {
+    display: flex;
+    flex-direction: column;
+}
+
+.mission-step-panel .panel-header span {
+    margin-left: auto;
+    color: var(--accent);
+    font-size: 0.75rem;
+    letter-spacing: 0.5px;
+}
+
+.mission-step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 15px;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.mission-step-empty {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    padding: 10px 0;
+    text-align: center;
+}
+
+.mission-step-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+.mission-step-index {
+    background: var(--accent);
+    color: #000;
+    font-weight: 800;
+    font-size: 0.7rem;
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.mission-step-summary {
+    flex: 1;
+    font-size: 0.8rem;
+    color: var(--text-primary);
+}
+
+.mission-step-controls {
+    display: flex;
+    gap: 4px;
+}
+
+.step-btn {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-secondary);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 5px;
+    width: 24px;
+    height: 24px;
+    font-size: 0.7rem;
+    cursor: pointer;
+    transition: 0.2s;
+}
+
+.step-btn:hover {
+    background: rgba(64, 224, 208, 0.15);
+    color: var(--accent);
+    border-color: rgba(64, 224, 208, 0.3);
+}
+
+.mission-send-bar {
+    display: flex;
+    gap: 10px;
+    padding: 10px 15px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.mission-send-bar button {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: 0.2s;
+}
+
+.mission-send-bar button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+#mission-send:not(:disabled) {
+    flex: 1;
 }
 
 /* Per-point action picker (Leaflet marker popup) */
