@@ -248,20 +248,27 @@ class MpcPythonNode(Node):
                 default_target, time.time(),
             )
 
-            # Log once per transition (not every 10Hz tick) whenever the FLY target
-            # switches between the built-in demo target and an externally-commanded
-            # GCS target -- lets a GOTO_POINT/NAV_TO_POINT command's effect be
-            # confirmed straight from this log (tail -f + grep "GCS target"), instead
-            # of needing a separate uav/local_position subscriber, which proved
+            # Log once per actual change (not every 10Hz tick) whenever the FLY target
+            # moves -- either between the built-in demo target and an externally
+            # commanded GCS target, or from one GCS point to the next within a
+            # WAYPOINT_SEQUENCE -- lets a GOTO_POINT/NAV_TO_POINT/SCAN_AREA command's
+            # effect be confirmed straight from this log (tail -f + grep "GCS target"),
+            # instead of needing a separate uav/local_position subscriber, which proved
             # unreliable to stand up ad hoc under load during the Aug 16 smoke test
-            # (see ROADMAP.md).
-            using_gcs_target = not np.array_equal(self.target_pos, default_target)
-            if using_gcs_target != getattr(self, "_using_gcs_target", False):
-                self._using_gcs_target = using_gcs_target
+            # (see ROADMAP.md). Originally only logged the default<->external boundary
+            # (missed intermediate points in a multi-point sequence); widened Aug 17 to
+            # fire on every distinct target so each point in a coverage flight shows up
+            # individually.
+            target_changed = not np.array_equal(self.target_pos, getattr(self, "_last_logged_target", None))
+            if target_changed:
+                was_using_gcs_target = getattr(self, "_using_gcs_target", False)
+                using_gcs_target = not np.array_equal(self.target_pos, default_target)
                 if using_gcs_target:
                     self.get_logger().info(f"GCS target adopted: {self.target_pos.tolist()}")
-                else:
+                elif was_using_gcs_target:
                     self.get_logger().info("GCS target expired -- resuming default target.")
+                self._using_gcs_target = using_gcs_target
+                self._last_logged_target = self.target_pos.copy()
 
             # Check if reached target
             dist = np.linalg.norm(self.current_pos[0:2] - self.target_pos[0:2])
