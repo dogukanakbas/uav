@@ -206,9 +206,44 @@ autonomous navigation without reworking the planner (see `mission_planner/README
       wiring exactly, but flag this honestly rather than claim a live confirmation that
       wasn't actually observed.
 
+- [x] **First live `SCAN_AREA` test (Aug 17) — found and fixed two real bugs.** With
+      `GOTO_POINT` confirmed working, tried the first-ever live `SCAN_AREA` (a 3-vertex
+      `perimeter` pattern). Found two bugs, both fixed and redeployed the same session,
+      user explicitly authorized editing `mpc_python_node.py`/flight-control files
+      directly when justified and explained (previous "additive-only" note above was
+      about *unreviewed* changes, not a blanket ban):
+      1. **`SCAN_AREA` waypoints were silently ignored entirely.** `_handle_scan_area`
+         sets `mission_mode="SCAN"` (not `"GOTO"`, deliberately -- so
+         `yolo_target_tracker.py`'s SCAN→KAMIKAZE auto-escalation keeps working during
+         the coverage flight), but `select_fly_target()` only ever honored
+         `mission_mode == "GOTO"`. Fixed in `fly_target.py` (now accepts `"GOTO"` or
+         `"SCAN"`) -- confirmed via the "GCS target adopted" log line firing for the
+         first time on a `SCAN_AREA` send.
+      2. **The adopted target expired in ~2s regardless of `per_point_timeout_s`.**
+         `waypoint_follower.follow_waypoints()` published each point once via
+         `goto_absolute`, then just polled for arrival -- but `mpc_python_node.py`'s
+         `uav/gcs_waypoint` freshness window is ~2 seconds, so any point more than ~2s
+         of flight away reverted to the default target before ever being reached.
+         Fixed: `follow_waypoints()` now re-publishes the current target every
+         `resend_interval_s` (default 1.0s). **Confirmed live**: a target stayed
+         adopted for 92 seconds after the fix (vs. ~2s before).
+      Both fixes are additive/isolated (`fly_target.py`, `waypoint_follower.py`, both
+      already-tested pure modules), 138 unit tests passing, deployed via the same
+      scp+build+restart flow. **Not yet confirmed**: the full multi-point sequence
+      completing end-to-end with a final reply (the live test was still in progress,
+      server under heavy load/swap, when this was written) -- next session should watch
+      one through to completion.
+
 ## Not done yet — next steps, roughly in order
 
-1. **Properly fix git auth on the server** (GitHub PAT/credential helper) so future
+1. **Watch one `SCAN_AREA` mission through to completion.** Aug 17's test confirmed
+   the resend fix keeps a target adopted (92s+), but the server was under heavy
+   load/swap and the test wasn't watched all the way to a final reply. Also worth
+   improving `mpc_python_node.py`'s "GCS target adopted" log line to fire on *every*
+   target change (not just the boundary between "using default" and "using external"),
+   so each point in a `WAYPOINT_SEQUENCE` shows up individually in the log instead of
+   only the first and last.
+1b. **Properly fix git auth on the server** (GitHub PAT/credential helper) so future
    syncs don't need the scp-and-verify workaround.
 2. **Multi-drone target selection, `TAKEOFF`/`LAND` equivalents** for the PX4-native
    stack, now that single-drone commanding is confirmed working end-to-end.
