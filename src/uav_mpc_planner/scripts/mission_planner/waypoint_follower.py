@@ -25,6 +25,15 @@ __all__ = ["follow_waypoints", "hold"]
 #: arrive at a commanded waypoint.
 DEFAULT_POLL_INTERVAL_S = 0.5
 
+#: Default interval for re-publishing the current target waypoint while waiting for
+#: arrival. Must stay comfortably under mpc_python_node.py's ~2-second
+#: uav/gcs_waypoint freshness window (mission_planner.fly_target's staleness_s
+#: default) -- otherwise the drone reverts to its own built-in default target
+#: mid-flight before ever reaching the commanded point, even though this function is
+#: still patiently polling for arrival. Found via the Aug 17 live smoke test: a single
+#: one-shot publish per point was not enough for any point more than ~2 seconds away.
+DEFAULT_RESEND_INTERVAL_S = 1.0
+
 
 class _WaypointFollowable(Protocol):
     """The minimal shape :func:`follow_waypoints` needs -- a subset of
@@ -46,13 +55,16 @@ def follow_waypoints(
     per_point_timeout_s: float,
     *,
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
+    resend_interval_s: float = DEFAULT_RESEND_INTERVAL_S,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
     on_timeout: Callable[[int, tuple[float, float, float]], None] | None = None,
 ) -> None:
     """Fly to each point in order, commanding it via ``drone.goto_absolute`` and then
     blocking (polling ``drone.get_local_position()``) until within
-    ``arrival_tolerance_m`` before advancing to the next point.
+    ``arrival_tolerance_m`` before advancing to the next point. While waiting, the
+    target is re-published every ``resend_interval_s`` -- see
+    :data:`DEFAULT_RESEND_INTERVAL_S` for why a single one-shot publish isn't enough.
 
     A point that isn't reached within ``per_point_timeout_s`` is not a hard failure --
     :func:`on_timeout` (if given) is called with the point's index and coordinates, and
@@ -66,12 +78,17 @@ def follow_waypoints(
     for index, point in enumerate(points):
         drone.goto_absolute(*point)
         deadline = clock_fn() + per_point_timeout_s
+        last_sent = clock_fn()
         while _distance(drone.get_local_position(), point) > arrival_tolerance_m:
             if clock_fn() >= deadline:
                 if on_timeout is not None:
                     on_timeout(index, point)
                 break
             sleep_fn(poll_interval_s)
+            now = clock_fn()
+            if now - last_sent >= resend_interval_s:
+                drone.goto_absolute(*point)
+                last_sent = now
 
 
 def hold(duration_s: float, *, sleep_fn: Callable[[float], None] = time.sleep) -> None:

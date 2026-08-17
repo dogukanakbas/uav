@@ -74,9 +74,29 @@ class FollowWaypointsTests(unittest.TestCase):
             clock_fn=_FakeClock(step=1.0),
             on_timeout=lambda index, point: timed_out.append((index, point)),
         )
-        # Both points get commanded even though neither is ever "reached".
-        self.assertEqual(len(drone.goto_calls), 2)
+        # Both points get commanded (at least once each -- resends may add more, see
+        # test_resends_target_periodically_while_waiting) even though neither is ever
+        # "reached".
+        self.assertGreaterEqual(len(drone.goto_calls), 2)
         self.assertEqual(timed_out, [(0, (1.0, 0.0, 5.0)), (1, (2.0, 0.0, 5.0))])
+
+    def test_resends_target_periodically_while_waiting(self):
+        # A point more than ~2 seconds away (mpc_python_node.py's gcs_waypoint
+        # freshness window) needs to be re-published while follow_waypoints waits for
+        # arrival -- a single one-shot publish per point isn't enough (found via the
+        # Aug 17 live smoke test, see waypoint_follower.py's DEFAULT_RESEND_INTERVAL_S).
+        drone = _NeverArrivesDrone()
+        follow_waypoints(
+            drone,
+            [(1.0, 0.0, 5.0)],
+            arrival_tolerance_m=0.5,
+            per_point_timeout_s=10.0,
+            resend_interval_s=2.0,
+            sleep_fn=lambda s: None,
+            clock_fn=_FakeClock(step=1.0),
+        )
+        self.assertGreater(len(drone.goto_calls), 1)
+        self.assertTrue(all(call == (1.0, 0.0, 5.0) for call in drone.goto_calls))
 
     def test_on_timeout_not_called_when_point_is_reached(self):
         drone = _ImmediateArrivalDrone()
