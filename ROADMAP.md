@@ -190,19 +190,29 @@ autonomous navigation without reworking the planner (see `mission_planner/README
       not wired (no MAVROS-shaped state topic exists on this stack), a known remaining
       partial gap, not faked.
 
+- [x] **Cleanup pass (Aug 17): `websockets` provisioned + `mode`/`armed` telemetry
+      wired.** `deploy/06_dependencies_build.sh` now installs `fastapi`/`uvicorn`/
+      `websockets` (the last was the missing piece found during the Aug 16 smoke test).
+      `mpc_python_node.py` republishes a simple `"ARMED|<mission_state>"` string on
+      `uav/status` (same additive pattern as `uav/local_position`, zero lines removed,
+      git-diff verified); `gcs_server_node.py` consumes it via a new `status_cb()` for
+      `UAV_STACK=px4_native` -- the web UI's mode/armed chips are wired the same way
+      position already was. **Deployed and structurally verified** (`ros2 node info`
+      confirms the subscription is correctly matched, `mpc_python_node.py`'s log
+      confirms `vehicle_status_callback` is firing) but **not independently confirmed
+      live through the WS telemetry channel** -- same DDS-under-memory-pressure
+      unreliability as the Aug 16 attempt (628Mi free at check time). Confidence is
+      still reasonably high since this mirrors the already-proven position-telemetry
+      wiring exactly, but flag this honestly rather than claim a live confirmation that
+      wasn't actually observed.
+
 ## Not done yet — next steps, roughly in order
 
-1. **Add `websockets` to `deploy/06_dependencies_build.sh`'s pip install line** — found
-   missing on the server Aug 16 (the `/ws` endpoint 404'd without it), fixed live there
-   but not yet reflected in the provisioning script.
-2. **Wire `mode`/`armed` telemetry for `UAV_STACK=px4_native`** (position is done as of
-   Aug 17 -- see "Done" above; PX4's arming/nav-state isn't exposed via a MAVROS-shaped
-   topic on this stack yet, so those two chips stay at their initial placeholder values).
-3. **Properly fix git auth on the server** (GitHub PAT/credential helper) so future
+1. **Properly fix git auth on the server** (GitHub PAT/credential helper) so future
    syncs don't need the scp-and-verify workaround.
-4. **Multi-drone target selection, `TAKEOFF`/`LAND` equivalents** for the PX4-native
+2. **Multi-drone target selection, `TAKEOFF`/`LAND` equivalents** for the PX4-native
    stack, now that single-drone commanding is confirmed working end-to-end.
-5. **Remaining reserved behavior**: `FOLLOW_OBJECT`/`AUTONOMOUS_NAV` (schema-ready,
+3. **Remaining reserved behavior**: `FOLLOW_OBJECT`/`AUTONOMOUS_NAV` (schema-ready,
    executor still raises `UnsupportedInstructionError`) and `SCAN_AREA`'s
    `on_detect: "FOLLOW"` (mission_compiler.py raises `UnsupportedMissionStepError`).
    `FOLLOW_OBJECT`'s intended params are already documented as a comment in
@@ -210,7 +220,7 @@ autonomous navigation without reworking the planner (see `mission_planner/README
    design decision (reactive, like the existing `SCAN → KAMIKAZE` auto-escalation in
    `yolo_target_tracker.py`) about where "pursue, but abandon and resume scanning once the
    target leaves the area" actually lives — flight-control territory, see "Team boundary".
-5b. **In-place yaw rotation during `HOLD`** ("360° dön") — deliberately **removed**
+3b. **In-place yaw rotation during `HOLD`** ("360° dön") — deliberately **removed**
    rather than kept as a stored-but-unenforced param (was `HOLD.rotate_deg`, dropped
    the pass after it was added): not worth carrying dead weight in the schema/UI for a
    capability with no flight primitive behind it. `mpc_python_node.py` always points
@@ -218,34 +228,34 @@ autonomous navigation without reworking the planner (see `mission_planner/README
    Flight-control territory, see "Team boundary" — if a real yaw-setpoint command is
    ever added there, this is a small, self-contained schema/compiler/UI addition to
    bring back, not a redesign.
-5c. **Live mission progress streaming to the UI.** `WAYPOINT_SEQUENCE`/`HOLD` block until
+3c. **Live mission progress streaming to the UI.** `WAYPOINT_SEQUENCE`/`HOLD` block until
    the whole step finishes before `handle_mission` returns its one reply, so a long
    coverage-pattern mission leaves the operator with no feedback ("Görev çalışıyor…")
    until it's entirely done. A per-waypoint-reached / per-step-started push over the
    existing `chat_reply` WS channel (or a new one) would fix this — not done yet, a
    known UX gap named honestly rather than left silent.
-5d. **Chat/LLM grammar for `HOLD`/`SCAN_AREA`.** `RuleBasedLLMProvider`'s regex/keyword
+3d. **Chat/LLM grammar for `HOLD`/`SCAN_AREA`.** `RuleBasedLLMProvider`'s regex/keyword
    interpreter was not extended this pass to recognize "10 dakika bekle" or area/pattern
    language from free text — area definition is inherently spatial (map-only makes
    sense), but a simple "N dakika/saniye bekle" → `HOLD` recognizer would be a small,
    valuable follow-up.
-6. **Pick and wire a real LLM provider.** Still deliberately deferred — see
+4. **Pick and wire a real LLM provider.** Still deliberately deferred — see
    `mission_planner/README.md`, "Adding a real LLM provider". `RuleBasedLLMProvider` is the
    only one that exists today.
-7. **Get the security/launch-script fixes onto the server properly** once git auth (item
-   3 above) is sorted — right now they're synced via a manually-verified scp+build, not
+5. **Get the security/launch-script fixes onto the server properly** once git auth (item
+   1 above) is sorted — right now they're synced via a manually-verified scp+build, not
    through a real deploy/merge process.
-8. **Map-based mission assignment, Phase 1 — remaining basic-task-richness item.**
+6. **Map-based mission assignment, Phase 1 — remaining basic-task-richness item.**
    Per-point action selection, and step reordering/editing/removal in the UI, are done
    (see the mission-builder bullet above). Still open: a confirm-before-execute step for
    map-drawn missions (misclicks are easy, especially for a `GOTO_POINT` step's
    `KAMIKAZE` action or a `SCAN_AREA` step's `on_detect: "KAMIKAZE"`).
-9. **Map-based mission assignment, Phase 2 — LLM + map hybrid.** Chat/LLM-driven plans render
+7. **Map-based mission assignment, Phase 2 — LLM + map hybrid.** Chat/LLM-driven plans render
    their points on the map for operator review before executing (this is where "manual control
    stays available even when the LLM is involved" really shows — LLM proposes, map displays,
    operator can edit points before confirming). LLM can reference already-placed map points.
-10. **Map-based mission assignment, Phase 3 — "extreme" scenarios.** Multi-drone assignment from
-   the map (different points/routes to different drones — depends on item 4, the PX4-native
+8. **Map-based mission assignment, Phase 3 — "extreme" scenarios.** Multi-drone assignment from
+   the map (different points/routes to different drones — depends on item 2, the PX4-native
    multi-drone work). Geofence/no-fly polygons drawn on the map, enforced as a plan-validation
    step. Dynamic re-planning on detection events (ties to the still-reserved
    `FOLLOW_OBJECT`). Autonomous route optimization (ties to reserved `AUTONOMOUS_NAV`).
