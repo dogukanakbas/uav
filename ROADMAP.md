@@ -229,20 +229,39 @@ autonomous navigation without reworking the planner (see `mission_planner/README
          adopted for 92 seconds after the fix (vs. ~2s before).
       Both fixes are additive/isolated (`fly_target.py`, `waypoint_follower.py`, both
       already-tested pure modules), 138 unit tests passing, deployed via the same
-      scp+build+restart flow. **Not yet confirmed**: the full multi-point sequence
-      completing end-to-end with a final reply (the live test was still in progress,
-      server under heavy load/swap, when this was written) -- next session should watch
-      one through to completion.
+      scp+build+restart flow.
+      **Retried with a fresh drone instance and the improved per-point log line (see
+      below) -- found a third, more fundamental issue, not a bug to just patch:**
+      external overrides (`select_fly_target`) are only ever consulted inside the
+      `elif self.mission_state == "FLY":` branch of `mpc_python_node.py`'s state
+      machine. The node's own self-directed demo mission reaches its default target on
+      its own schedule (observed anywhere from ~35s to ~150s+ after FLY starts,
+      apparently load-dependent) and immediately moves to `RETURN`, at which point
+      **no code path checks `mission_mode`/`gcs_waypoint` at all** -- an external
+      mission sent after that point (even one already in flight, mid-`WAYPOINT_SEQUENCE`)
+      has zero effect, silently. Reproduced live: a `SCAN_AREA` sent 10 seconds after
+      the node logged "Target Reached! Returning home..." resulted in all 3 waypoints
+      timing out (30s each) with no adoption logged at all, even with the resend fix
+      from above working correctly.
+      **This is a design-boundary question, not something to unilaterally patch**:
+      should an external command extend/pause the self-directed mission's timing, or
+      should `RETURN`/`LAND` also honor overrides, or something else? That's a real
+      decision about how the autonomous demo mission and externally-commanded missions
+      are meant to coexist -- flight-control territory, see "Team boundary" above.
+      Needs a decision, ideally with the teammate, not a guess.
 
 ## Not done yet — next steps, roughly in order
 
-1. **Watch one `SCAN_AREA` mission through to completion.** Aug 17's test confirmed
-   the resend fix keeps a target adopted (92s+), but the server was under heavy
-   load/swap and the test wasn't watched all the way to a final reply. Also worth
-   improving `mpc_python_node.py`'s "GCS target adopted" log line to fire on *every*
-   target change (not just the boundary between "using default" and "using external"),
-   so each point in a `WAYPOINT_SEQUENCE` shows up individually in the log instead of
-   only the first and last.
+1. **Decide (with the teammate) how external commands and the self-directed demo
+   mission should coexist outside `FLY`.** The real blocker to watching a `SCAN_AREA`
+   mission complete: external overrides go silently ignored once the node's own demo
+   mission reaches `RETURN`/`LAND` on its own schedule (see "Done" above). Candidate
+   directions -- an external command extends/holds the FLY state; `RETURN`/`LAND` also
+   check `mission_mode`/`gcs_waypoint`; the demo mission is disabled entirely once any
+   external command has ever been received; something else -- needs a real decision,
+   not a guess made unilaterally here. `mpc_python_node.py`'s per-point log line (fires
+   on every distinct FLY target now, not just the default↔external boundary) is ready
+   to confirm whichever fix lands.
 1b. **Properly fix git auth on the server** (GitHub PAT/credential helper) so future
    syncs don't need the scp-and-verify workaround.
 2. **Multi-drone target selection, `TAKEOFF`/`LAND` equivalents** for the PX4-native
