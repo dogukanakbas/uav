@@ -5,7 +5,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 apt-get update
 apt-get install -y -q ros-humble-mavros-msgs python3-pip
-pip3 install opencv-python ultralytics casadi
+pip3 install opencv-python ultralytics casadi fastapi uvicorn websockets
 
 cd /root/ros2_ws/src
 if [ ! -d "px4_msgs" ]; then

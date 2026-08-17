@@ -70,6 +70,13 @@ class MpcPythonNode(Node):
         # since this direction negates z on the way *out*).
         self.local_position_pub = self.create_publisher(PoseStamped, 'uav/local_position', 10)
 
+        # Publishes a simple "ARMED|<mission_state>" string so GCSServerNode's telemetry
+        # dict (mode/armed chips on the GCS web UI) can be filled in for
+        # UAV_STACK=px4_native without gcs_server_node.py needing to import px4_msgs at
+        # all -- same "translate to a plain ROS type, republish" pattern as
+        # local_position_pub above, just for arming/mission-state instead of position.
+        self.status_pub = self.create_publisher(String, 'uav/status', 10)
+
         # Initialize MPC Solver
         self.mpc = MPCSolver(dt=0.1, N=15)
         
@@ -100,6 +107,11 @@ class MpcPythonNode(Node):
     def vehicle_status_callback(self, msg):
         self.nav_state = msg.nav_state
         self.arming_state = msg.arming_state
+
+        status_msg = String()
+        armed_label = "ARMED" if self.arming_state == VehicleStatus.ARMING_STATE_ARMED else "DISARMED"
+        status_msg.data = f"{armed_label}|{self.mission_state}"
+        self.status_pub.publish(status_msg)
 
     def vehicle_odometry_callback(self, msg):
         self.px4_timestamp = msg.timestamp
